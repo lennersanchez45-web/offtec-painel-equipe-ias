@@ -1,0 +1,8 @@
+{
+  "description": "Painel para comandar uma equipe de IAs (Mestre, ChatGPT, Gemini, DeepSeek) com chat de ordens, placar, cards de status ao vivo e logs, onde o usuário manda a ordem e acompanha a execução.",
+  "entry": "client/dist/index.html",
+  "name": "Painel Equipe IAs Executor",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "painel-equipe-ias-executor"
+}

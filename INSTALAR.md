@@ -1,12 +1,13 @@
 # Instalar o Painel Equipe IAs no seu Muse
 
-Baixou o kit? Agora copia a mensagem abaixo, cola na conversa com o **seu Muse** e anexa a pasta baixada. Ele faz o resto.
+Baixou o ZIP? Abre um chat novo com o **seu Muse**, anexa o ZIP e cola a mensagem abaixo. Ele faz o resto.
 
 ---
 
 ```
-Isso é o Painel Equipe IAs da OFFTEC. Instala ele pra mim e entra como
-comandante atrás dele.
+Isso é o Painel Equipe IAs da OFFTEC, já pronto na pasta painel/ deste
+kit. Instala ele pra mim do jeito que ele veio — sem redesenhar, sem
+reescrever do zero — e entra como comandante atrás dele.
 
 Como funciona: eu abro o painel, mando a ordem no chat dele, você recebe,
 divide em papéis, comanda ChatGPT, Gemini e DeepSeek nas minhas contas
@@ -19,17 +20,20 @@ final com botão de copiar.
 Regras:
 - Na primeira vez, me guia no login das minhas contas gratuitas do
   ChatGPT, Gemini e DeepSeek pelas telas oficiais. Nunca me peça senha
-  no chat.
+  no chat. Depois disso, o painel abre já conectado; só peço login de
+  novo se alguma sessão cair.
 - Botão "Testar conexão" provando que você está conectado atrás do painel.
-- Modo Equipe Real (você comanda as 3 IAs de verdade) e modo Rápido
-  (você executa os papéis direto, identificado, sem pontuar as externas).
+- Modo Equipe Real (você comanda as 3 IAs de verdade nas minhas contas)
+  e modo Rápido (você executa os papéis direto, identificado, sem
+  pontuar as externas).
 - Se uma sessão cair ou bater o limite grátis, o card mostra "bloqueado"
   com o motivo. Nunca invente resposta de IA nenhuma.
-- Histórico de missões, cancelar missão e tela cheia.
+- Histórico de missões, cancelar missão, tentar de novo só quem
+  bloqueou, exportar resultado e tela cheia.
 - Seja econômico com as cotas grátis: prompts curtos, resumos, sem repetir.
-- Estilo: preto profissional com detalhes laranja, placar no topo, cards
-  de status e caixa de ordem fixa embaixo. Ferramenta premium, leitura
-  rápida no celular.
+- Ações irreversíveis (postar, comprar, apagar, mandar mensagem pra
+  terceiros) você não executa sozinho: fecha a missão pedindo minha
+  confirmação.
 ```
 
 ---
