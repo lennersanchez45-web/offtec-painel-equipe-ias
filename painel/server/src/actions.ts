@@ -7,7 +7,7 @@ import {
 import { asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 
-export const APP_VERSION = "3.0.0";
+export const APP_VERSION = "3.1.0";
 
 /**
  * Equipo configurable. Activos por defecto: ChatGPT, Gemini y DeepSeek.
@@ -55,15 +55,15 @@ interface MemberDef {
 
 const MEMBERS: MemberDef[] = [
   { id: "mestre", name: "Mestre", role: "Comando y síntesis", url: "", defaultEnabled: true },
-  { id: "chatgpt", name: "ChatGPT", role: "Estrategia y estructura", url: "https://chatgpt.com", defaultEnabled: true },
-  { id: "gemini", name: "Gemini", role: "Visual e ideas", url: "https://gemini.google.com", defaultEnabled: true },
-  { id: "deepseek", name: "DeepSeek", role: "Código y lógica", url: "https://chat.deepseek.com", defaultEnabled: true },
-  { id: "claude", name: "Claude", role: "Redacción y análisis", url: "https://claude.ai", defaultEnabled: false },
-  { id: "copilot", name: "Copilot", role: "Productividad y búsqueda", url: "https://copilot.microsoft.com", defaultEnabled: false },
-  { id: "perplexity", name: "Perplexity", role: "Investigación con fuentes", url: "https://perplexity.ai", defaultEnabled: false },
-  { id: "grok", name: "Grok", role: "Ideas y actualidad", url: "https://grok.com", defaultEnabled: false },
-  { id: "qwen", name: "Qwen", role: "Código y razonamiento", url: "https://chat.qwen.ai", defaultEnabled: false },
-  { id: "metaai", name: "Meta AI", role: "Ideas y contenido", url: "https://meta.ai", defaultEnabled: false },
+  { id: "chatgpt", name: "ChatGPT", role: "Fortaleza: estrategia y estructura", url: "https://chatgpt.com", defaultEnabled: true },
+  { id: "gemini", name: "Gemini", role: "Fortaleza: ideas y contenido visual", url: "https://gemini.google.com", defaultEnabled: true },
+  { id: "deepseek", name: "DeepSeek", role: "Fortaleza: código y lógica", url: "https://chat.deepseek.com", defaultEnabled: true },
+  { id: "claude", name: "Claude", role: "Fortaleza: redacción y análisis", url: "https://claude.ai", defaultEnabled: false },
+  { id: "copilot", name: "Copilot", role: "Fortaleza: productividad y búsqueda", url: "https://copilot.microsoft.com", defaultEnabled: false },
+  { id: "perplexity", name: "Perplexity", role: "Fortaleza: investigación con fuentes", url: "https://perplexity.ai", defaultEnabled: false },
+  { id: "grok", name: "Grok", role: "Fortaleza: ideas y actualidad", url: "https://grok.com", defaultEnabled: false },
+  { id: "qwen", name: "Qwen", role: "Fortaleza: código y razonamiento", url: "https://chat.qwen.ai", defaultEnabled: false },
+  { id: "metaai", name: "Meta AI", role: "Fortaleza: ideas y contenido", url: "https://meta.ai", defaultEnabled: false },
 ];
 
 function memberDef(id: string): MemberDef | undefined {
@@ -90,6 +90,7 @@ const ATTACHMENT_DATA_MAX = 3000000;
 type SettingsRow = typeof schema.settings.$inferSelect;
 type MissionRow = typeof schema.missions.$inferSelect;
 type StepRow = typeof schema.steps.$inferSelect;
+type ScheduleRow = typeof schema.scheduledMissions.$inferSelect;
 
 interface MemberConfig {
   enabled: boolean;
@@ -221,6 +222,9 @@ async function saveConfig(
     geminiReady: config.gemini.sessionStatus === "lista" ? 1 : 0,
     deepseekReady: config.deepseek.sessionStatus === "lista" ? 1 : 0,
     membersJson: JSON.stringify(config),
+    projectMemory: current?.projectMemory ?? null,
+    theme: current?.theme ?? "oscuro",
+    scheduleDailyLimit: current?.scheduleDailyLimit ?? 3,
     onboardedAt: current?.onboardedAt ?? null,
     updatedAt: new Date(),
   };
@@ -350,7 +354,40 @@ const settingsOut = z.object({
   chatgptReady: z.boolean(),
   geminiReady: z.boolean(),
   deepseekReady: z.boolean(),
+  projectMemory: z.string().nullable(),
+  theme: z.enum(["oscuro", "claro"]),
+  scheduleDailyLimit: z.number(),
 });
+
+const scheduleOut = z.object({
+  id: z.number(),
+  orderText: z.string(),
+  mode: z.enum(["equipe", "rapido"]),
+  debate: z.boolean(),
+  frequency: z.enum(["una_vez", "diaria"]),
+  nextRunAt: z.string(),
+  lastRunAt: z.string().nullable(),
+  lastMissionId: z.number().nullable(),
+  lastNote: z.string().nullable(),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+});
+
+function toScheduleOut(s: ScheduleRow) {
+  return {
+    id: s.id,
+    orderText: s.orderText,
+    mode: s.mode,
+    debate: s.debate === 1,
+    frequency: s.frequency,
+    nextRunAt: s.nextRunAt.toISOString(),
+    lastRunAt: s.lastRunAt ? s.lastRunAt.toISOString() : null,
+    lastMissionId: s.lastMissionId,
+    lastNote: s.lastNote,
+    enabled: s.enabled === 1,
+    createdAt: s.createdAt.toISOString(),
+  };
+}
 
 const memberOut = z.object({
   id: z.string(),
@@ -399,6 +436,9 @@ function toSettingsOut(s: SettingsRow | null) {
     chatgptReady: (s?.chatgptReady ?? 0) === 1,
     geminiReady: (s?.geminiReady ?? 0) === 1,
     deepseekReady: (s?.deepseekReady ?? 0) === 1,
+    projectMemory: s?.projectMemory ?? null,
+    theme: s?.theme === "claro" ? ("claro" as const) : ("oscuro" as const),
+    scheduleDailyLimit: s?.scheduleDailyLimit ?? 3,
   };
 }
 
@@ -533,6 +573,24 @@ function attachmentBlock(mission: MissionRow): string {
   return lines.join("\n");
 }
 
+/** Memoria permanente del proyecto: contexto que el dueño guarda una vez. */
+function projectMemoryBlock(settings: SettingsRow | null): string {
+  const memory = settings?.projectMemory?.trim();
+  if (!memory) return "";
+  return [
+    ``,
+    `MEMORIA DEL PROYECTO (contexto permanente guardado por el dueño; aplicalo en esta misión sin que tenga que repetirlo):`,
+    memory.slice(0, 4000),
+  ].join("\n");
+}
+
+const SOURCE_VERIFICATION_BLOCK = [
+  `VERIFICACIÓN DE FUENTES (obligatorio antes de la síntesis):`,
+  `- Revisá cada dato, precio, fecha, cifra y enlace que afirmen las IAs o vos.`,
+  `- El resultado final debe cerrar con una sección "Verificación de fuentes" que separe: ✅ Confirmado (con fuente o enlace real), ⚠️ Dudoso (sin fuente sólida o con versiones en conflicto) y ❓ No comprobado (no se pudo verificar).`,
+  `- Nunca inventes fuentes, enlaces, precios ni fechas. Si la misión no tiene datos verificables, escribí en esa sección: "No aplica: esta misión no afirma datos externos."`,
+].join("\n");
+
 interface StepDef {
   member: MemberId;
   role: string;
@@ -551,7 +609,9 @@ function buildStepDefs(
 ): { defs: StepDef[]; debateSkipped: boolean } {
   const defs: StepDef[] = [{ member: "mestre", role: "Plan de ataque", sort: 0 }];
   externals.forEach((def, i) => {
-    defs.push({ member: def.id, role: def.role, sort: i + 1 });
+    // El rol concreto lo decide Muse comandante en cada misión según la
+    // orden y la fortaleza de cada IA; el dueño no configura roles.
+    defs.push({ member: def.id, role: `Aporte de ${def.name}`, sort: i + 1 });
   });
   let sort = externals.length + 1;
   const debateSkipped = debate && externals.length < 2;
@@ -596,6 +656,7 @@ function agentMessage(
   parent: MissionRow | null,
   defs: StepDef[],
   externals: MemberDef[],
+  settings: SettingsRow | null = null,
 ): string {
   const synthesisSort = defs[defs.length - 1]!.sort;
   const externalLines = externals.length
@@ -622,14 +683,18 @@ function agentMessage(
     `ORDEN:`,
     mission.orderText,
     parentContextBlock(parent),
+    projectMemoryBlock(settings),
     attachmentBlock(mission),
     ``,
     `EQUIPO HABILITADO EN ESTA MISIÓN (cuentas gratuitas del dueño en tu navegador; no llames a ningún otro miembro):`,
     ...externalLines,
+    `Vos decidís el rol concreto de cada IA en esta misión según la orden y su fortaleza (el dueño no configura roles): al reportar el plan, incluí el rol asignado a cada una, y en el taskText de cada despacho dejá claro su rol y su tarea.`,
     ...debateLines,
     `- Síntesis final: vos, sort=${synthesisSort}.`,
     ``,
     ETHICS_BLOCK,
+    ``,
+    SOURCE_VERIFICATION_BLOCK,
     ``,
     `PROTOCOLO OBLIGATORIO — reportá cada cambio llamando la acción reportProgress de esta Space con missionId=${mission.id}:`,
     `1. Al empezar: member="mestre", stepSort=0, stepStatus="trabalhando", eventText corto (ej.: "El Mestre asumió la misión y está armando el plan").`,
@@ -669,6 +734,7 @@ function retryMessage(
   step: StepRow,
   steps: StepRow[],
   owner: string,
+  settings: SettingsRow | null = null,
 ): string {
   const name = memberName(step.member);
   const synthesis = steps[steps.length - 1]!;
@@ -683,6 +749,7 @@ function retryMessage(
     `ORDEN ORIGINAL:`,
     mission.orderText,
     step.taskText ? `\nTAREA QUE SE HABÍA DESPACHADO: ${step.taskText}` : "",
+    projectMemoryBlock(settings),
     attachmentBlock(mission),
     ``,
     `ENTREGAS YA REGISTRADAS EN LA MISIÓN:`,
@@ -707,6 +774,7 @@ function retryMessage(
     );
   }
   lines.push(
+    SOURCE_VERIFICATION_BLOCK,
     `Si algún reportProgress devuelve ok=false, la misión fue cancelada en el panel: pará de inmediato.`,
     `Nunca expongas contraseñas ni credenciales.`,
   );
@@ -718,6 +786,7 @@ function retryBlockedMessage(
   blocked: StepRow[],
   steps: StepRow[],
   owner: string,
+  settings: SettingsRow | null = null,
 ): string {
   const synthesis = steps[steps.length - 1]!;
   const memberSteps = blocked.filter((s) => s.sort !== synthesis.sort);
@@ -728,6 +797,7 @@ function retryBlockedMessage(
     ``,
     `ORDEN ORIGINAL:`,
     mission.orderText,
+    projectMemoryBlock(settings),
     attachmentBlock(mission),
     ``,
     `PASOS A REINTENTAR:`,
@@ -748,6 +818,7 @@ function retryBlockedMessage(
     `1. Por cada paso externo de la lista, en orden: verificá primero la sesión del miembro en su URL oficial y reportá el semáforo honesto (sessionStatus="lista" | "limite" | "caida" | "desconocida"). Los pasos del Mestre rehacelos vos mismo y reportalos entregados.`,
     `2. Llamalo con prompt corto y económico en español (equipo comandado por el Mestre, su papel, orden original). Si falla o no responde, reintentá UNA sola vez; si es límite, sesión caída, captcha o verificación, no insistas y reportá stepStatus="bloqueado" con el motivo real y su sessionStatus. Si responde, stepStatus="entregue" con su respuesta real. NUNCA inventes respuestas.`,
     `3. Al final rehacé la síntesis con todo lo entregado (declarando honesto quién sigue bloqueado): member="mestre", stepSort=${synthesis.sort}, stepStatus="entregue", stepResult=síntesis, missionStatus="concluida", summary=resumen de máximo 5 líneas, finalResult=resultado final completo y actualizado, eventText="✅ Misión terminada. Resultado final actualizado tras reintentar los bloqueados."`,
+    SOURCE_VERIFICATION_BLOCK,
     `Si algún reportProgress devuelve ok=false, la misión fue cancelada en el panel: pará de inmediato.`,
     `Nunca expongas contraseñas ni credenciales.`,
   ].join("\n");
@@ -782,6 +853,7 @@ function verifySessionsMessage(owner: string, externals: MemberDef[]): string {
  * Nunca se atribuye nada a las cuentas reales.
  */
 async function rapidoSynthesis(ctx: Ctx, mission: MissionRow, owner: string) {
+  const settings = await getSettings(ctx);
   const db = ctx.db<typeof schema>();
   const rows = await db
     .select()
@@ -793,7 +865,10 @@ async function rapidoSynthesis(ctx: Ctx, mission: MissionRow, owner: string) {
   const r = await ctx.inference.complete(
     [
       `Sos el Mestre cerrando una misión en modo rápido: vos mismo ejecutaste los papeles de abajo y las cuentas reales de las IAs NO fueron accionadas; nunca atribuyas las entregas a esas cuentas, referite a los papeles. Orden de ${owner}: "${mission.orderText}".`,
+      projectMemoryBlock(settings),
       attachmentBlock(mission),
+      ``,
+      SOURCE_VERIFICATION_BLOCK,
       ``,
       `Entregas de los papeles:`,
       entregas.length
@@ -805,7 +880,7 @@ async function rapidoSynthesis(ctx: Ctx, mission: MissionRow, owner: string) {
             .join("\n\n")
         : "(sin papeles externos: resolviste solo)",
       ``,
-      `Entregá: resumen de MÁXIMO 5 líneas con lo esencial, y resultadoFinal completo y utilizable integrando lo mejor de cada papel, resolviendo divergencias con decisión clara y terminando con próximos pasos concretos. Si un papel falló o el adjunto no se pudo ver, decilo honesto. Español directo, sin vueltas.`,
+      `Entregá: resumen de MÁXIMO 5 líneas con lo esencial, y resultadoFinal completo y utilizable integrando lo mejor de cada papel, resolviendo divergencias con decisión clara, con próximos pasos concretos y cerrando con la sección "Verificación de fuentes" (confirmado / dudoso / no comprobado; sin inventar fuentes ni enlaces). Si un papel falló o el adjunto no se pudo ver, decilo honesto. Español directo, sin vueltas.`,
     ].join("\n"),
     {
       schema: z.object({
@@ -855,6 +930,7 @@ async function rapidoRoleDelivery(
   parent: MissionRow | null,
 ): Promise<string> {
   const name = memberName(step.member);
+  const settings = await getSettings(ctx);
   let debateContext = "";
   if (step.role.startsWith("Debate")) {
     const db = ctx.db<typeof schema>();
@@ -876,6 +952,7 @@ async function rapidoRoleDelivery(
     [
       `Sos el Mestre ejecutando, en modo rápido, el papel de ${step.role} (papel inspirado en ${name}, pero vos NO sos ${name} y su cuenta real no fue accionada). Orden original de ${owner}: "${mission.orderText}".`,
       parentContextBlock(parent),
+      projectMemoryBlock(settings),
       attachmentBlock(mission),
       step.taskText ? `\nTu tarea en este papel: ${step.taskText}.` : "",
       debateContext,
@@ -985,13 +1062,15 @@ async function runRapido(
   });
   await logEvent(ctx, mission.id, "mestre", "status", "El Mestre asumió la misión y está armando el plan.");
 
+  const settings = await getSettings(ctx);
   const planResult = await ctx.inference.complete(
     [
       `Sos el Mestre comandando un equipo. Orden de ${owner}: "${mission.orderText}".`,
       parentContextBlock(parent),
+      projectMemoryBlock(settings),
       attachmentBlock(mission),
       ``,
-      `Armá un plan corto y directo (máximo 5 líneas) y definí la tarea concreta de cada papel habilitado:`,
+      `Armá un plan corto y directo (máximo 5 líneas). Vos decidís el rol concreto de cada IA según la orden y su fortaleza (el dueño no configura roles): definí rol y tarea concreta de cada papel habilitado, empezando cada tarea con "Rol: ..." :`,
       ...(externals.length
         ? externals.map(
             (s) => `- member="${s.member}" (${memberName(s.member)}): ${s.role}`,
@@ -1050,6 +1129,256 @@ async function runRapido(
   await rapidoSynthesis(ctx, mission, owner);
 }
 
+interface LaunchArgs {
+  text: string;
+  mode: "equipe" | "rapido";
+  parentMissionId?: number;
+  debate: boolean;
+  excludeMemberIds: MemberId[];
+  scheduledId?: number;
+  attachment?: {
+    name: string;
+    type: string;
+    size?: number;
+    dataUrl?: string;
+    text?: string;
+  };
+}
+
+/** Lanza una misión (manual o programada) con el equipo habilitado. */
+async function launchOrder(ctx: Ctx, args: LaunchArgs) {
+  const db = ctx.db<typeof schema>();
+  if (args.attachment?.dataUrl && !args.attachment.dataUrl.startsWith("data:")) {
+    throw new Error("El adjunto no llegó como archivo válido (dataUrl). Probá adjuntarlo de nuevo.");
+  }
+  const all = await db.select().from(schema.missions);
+  const active = all.find(
+    (m) => m.status === "executando" || m.status === "aguardando",
+  );
+  if (active) {
+    throw new Error(
+      `Ya hay una misión en ejecución (#${active.id}). Esperá a que cierre o cancelala antes de mandar otra orden.`,
+    );
+  }
+  const parent = args.parentMissionId
+    ? (all.find((m) => m.id === args.parentMissionId) ?? null)
+    : null;
+  if (args.parentMissionId && !parent) {
+    throw new Error(`La misión #${args.parentMissionId} no existe para continuarla.`);
+  }
+  const settings = await getSettings(ctx);
+  const owner = ownerLabel(settings);
+  const externals = enabledExternals(settings, args.excludeMemberIds);
+  const { defs, debateSkipped } = buildStepDefs(externals, args.debate);
+  const now = new Date();
+  const [mission] = await db
+    .insert(schema.missions)
+    .values({
+      parentId: parent?.id ?? null,
+      orderText: args.text,
+      mode: args.mode,
+      status: "executando",
+      debate: args.debate ? 1 : 0,
+      attachmentName: args.attachment?.name ?? null,
+      attachmentType: args.attachment?.type || null,
+      attachmentData: args.attachment?.dataUrl ?? null,
+      attachmentText: args.attachment?.text
+        ? args.attachment.text.slice(0, ATTACHMENT_TEXT_STORE_MAX)
+        : null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  if (!mission) throw new Error("No pude crear la misión.");
+  for (const def of defs) {
+    await db.insert(schema.steps).values({
+      missionId: mission.id,
+      member: def.member,
+      role: def.role,
+      taskText: def.taskText ?? null,
+      status: "aguardando",
+      sort: def.sort,
+    });
+  }
+  await logEvent(
+    ctx,
+    mission.id,
+    null,
+    "ordem",
+    parent
+      ? `Continuación de la misión #${parent.id} recibida: ${args.text}`
+      : `Orden recibida: ${args.text}`,
+  );
+  if (args.attachment) {
+    await logEvent(
+      ctx,
+      mission.id,
+      null,
+      "info",
+      args.attachment.text
+        ? `Adjunto recibido: ${args.attachment.name} (texto incluido en la orden).`
+        : `Adjunto recibido: ${args.attachment.name} (guardado en el panel; si una IA no puede verlo, se dirá honesto y no se inventará su contenido).`,
+    );
+  }
+  if (debateSkipped) {
+    await logEvent(
+      ctx,
+      mission.id,
+      "mestre",
+      "info",
+      "Debate pedido, pero hay menos de dos miembros externos habilitados: se omite el debate cruzado en esta misión.",
+    );
+  }
+  await logEvent(ctx, mission.id, "mestre", "status", "Mestre conectado. Recibiendo la orden...");
+  ctx.invalidateQueries();
+
+  if (args.mode === "rapido") {
+    try {
+      await runRapido(ctx, mission, owner, parent);
+      return {
+        missionId: mission.id,
+        status: "concluida",
+        message: "✅ Misión terminada en modo rápido.",
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "falla desconocida";
+      await db
+        .update(schema.missions)
+        .set({ status: "erro", error: msg, updatedAt: new Date(), finishedAt: new Date() })
+        .where(eq(schema.missions.id, mission.id));
+      await logEvent(ctx, mission.id, "mestre", "erro", `Ejecución interrumpida: ${msg}`);
+      ctx.invalidateQueries();
+      return { missionId: mission.id, status: "erro", message: msg };
+    }
+  }
+
+  const spawned = await ctx.agent.spawnTask(
+    agentMessage(mission, owner, parent, defs, externals, settings),
+    {
+      expectsAction: "reportProgress",
+      dedupeKey: `painel-missao-${mission.id}`,
+    },
+  );
+  if (!spawned.ok) {
+    await db
+      .update(schema.missions)
+      .set({
+        status: "erro",
+        error: spawned.error,
+        updatedAt: new Date(),
+        finishedAt: new Date(),
+      })
+      .where(eq(schema.missions.id, mission.id));
+    await logEvent(
+      ctx,
+      mission.id,
+      "mestre",
+      "erro",
+      `No pude despertar al Mestre: ${spawned.error}. Probá de nuevo o usá el modo rápido.`,
+    );
+    ctx.invalidateQueries();
+    return { missionId: mission.id, status: "erro", message: spawned.error };
+  }
+  await db
+    .update(schema.missions)
+    .set({ taskId: spawned.taskId, updatedAt: new Date() })
+    .where(eq(schema.missions.id, mission.id));
+  await logEvent(
+    ctx,
+    mission.id,
+    "mestre",
+    "status",
+    externals.length
+      ? `El Mestre despertó y asumió el comando del equipo (${externals.map((d) => d.name).join(", ")}).`
+      : "El Mestre despertó; no hay miembros externos habilitados, ejecuta solo.",
+  );
+  ctx.invalidateQueries();
+  return {
+    missionId: mission.id,
+    status: "executando",
+    message: "Orden entregada. El Mestre está comandando al equipo.",
+  };
+}
+
+/**
+ * Lanza las programaciones vencidas si no hay misión activa y no se pasó
+ * el tope diario. Se revisa al abrir/actualizar el panel (getState) y con
+ * la acción runDueSchedules: sin servidor propio no hay reloj de fondo,
+ * así que una programación corre en la primera revisión tras su hora.
+ */
+async function runDueSchedules(ctx: Ctx): Promise<{ launched: number; note: string }> {
+  const db = ctx.db<typeof schema>();
+  const settings = await getSettings(ctx);
+  const limit = settings?.scheduleDailyLimit ?? 3;
+  const now = new Date();
+  const schedules = await db
+    .select()
+    .from(schema.scheduledMissions)
+    .orderBy(asc(schema.scheduledMissions.nextRunAt));
+  const due = schedules.filter((sc) => sc.enabled === 1 && sc.nextRunAt <= now);
+  if (!due.length) return { launched: 0, note: "No hay misiones programadas vencidas." };
+  const all = await db.select().from(schema.missions);
+  if (all.some((m) => m.status === "executando" || m.status === "aguardando")) {
+    return { launched: 0, note: "Hay una misión trabajando: las programadas esperan a que cierre." };
+  }
+  const today = dayKey(now);
+  const launchedToday = all.filter(
+    (m) => m.scheduledId != null && dayKey(m.createdAt) === today,
+  ).length;
+  if (launchedToday >= limit) {
+    const note = `Tope diario alcanzado (${limit} programadas hoy): quedan en espera para mañana o subí el tope en Programadas.`;
+    for (const sc of due) {
+      await db
+        .update(schema.scheduledMissions)
+        .set({ lastNote: note, updatedAt: now })
+        .where(eq(schema.scheduledMissions.id, sc.id));
+    }
+    ctx.invalidateQueries();
+    return { launched: 0, note };
+  }
+  const sc = due[0]!;
+  try {
+    const r = await launchOrder(ctx, {
+      text: sc.orderText,
+      mode: sc.mode,
+      debate: sc.debate === 1,
+      excludeMemberIds: [],
+      scheduledId: sc.id,
+    });
+    const next =
+      sc.frequency === "diaria"
+        ? new Date(sc.nextRunAt.getTime() + 24 * 60 * 60 * 1000)
+        : sc.nextRunAt;
+    // Si quedó muy atrasada, la diaria salta a mañana a la misma hora aprox.
+    const nextRunAt =
+      sc.frequency === "diaria" && next <= now
+        ? new Date(now.getTime() + 24 * 60 * 60 * 1000)
+        : next;
+    await db
+      .update(schema.scheduledMissions)
+      .set({
+        lastRunAt: now,
+        lastMissionId: r.missionId,
+        lastNote: `Lanzada como misión #${r.missionId}.`,
+        nextRunAt,
+        enabled: sc.frequency === "diaria" ? 1 : 0,
+        updatedAt: now,
+      })
+      .where(eq(schema.scheduledMissions.id, sc.id));
+    await logEvent(ctx, r.missionId, null, "info", `Misión lanzada por la programación #${sc.id} (${sc.frequency === "diaria" ? "diaria" : "una vez"}).`);
+    ctx.invalidateQueries();
+    return { launched: 1, note: `Programación #${sc.id} lanzada como misión #${r.missionId}.` };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "falla desconocida";
+    await db
+      .update(schema.scheduledMissions)
+      .set({ lastNote: `No se pudo lanzar: ${msg}`, updatedAt: now })
+      .where(eq(schema.scheduledMissions.id, sc.id));
+    ctx.invalidateQueries();
+    return { launched: 0, note: msg };
+  }
+}
+
 export const Actions = {
   getState: defineAction({
     description:
@@ -1070,11 +1399,15 @@ export const Actions = {
       members: z.array(memberOut),
       scoreboard: z.array(memberOut),
       settings: settingsOut,
+      schedules: z.array(scheduleOut),
+      scheduledToday: z.number(),
       version: z.string(),
       activeMissionId: z.number().nullable(),
       serverTime: z.string(),
     }),
     async handler(ctx, args) {
+      // Revisión de programadas vencidas al abrir/actualizar el panel.
+      await runDueSchedules(ctx).catch(() => undefined);
       const db = ctx.db<typeof schema>();
       const all = await db
         .select()
@@ -1140,6 +1473,14 @@ export const Actions = {
 
       const settings = await getSettings(ctx);
       const members = buildMembers(settings, all, allSteps);
+      const schedules = await db
+        .select()
+        .from(schema.scheduledMissions)
+        .orderBy(asc(schema.scheduledMissions.nextRunAt));
+      const todayKey = dayKey(new Date());
+      const scheduledToday = all.filter(
+        (m) => m.scheduledId != null && dayKey(m.createdAt) === todayKey,
+      ).length;
 
       return {
         mission: mission ? toMissionOut(mission) : null,
@@ -1168,6 +1509,8 @@ export const Actions = {
         members,
         scoreboard: members,
         settings: toSettingsOut(settings),
+        schedules: schedules.map(toScheduleOut),
+        scheduledToday,
         version: APP_VERSION,
         activeMissionId:
           active && (active.status === "executando" || active.status === "aguardando")
@@ -1187,6 +1530,9 @@ export const Actions = {
       chatgptReady: z.boolean().optional(),
       geminiReady: z.boolean().optional(),
       deepseekReady: z.boolean().optional(),
+      projectMemory: z.string().max(4000).nullable().optional(),
+      theme: z.enum(["oscuro", "claro"]).optional(),
+      scheduleDailyLimit: z.number().int().min(1).max(20).optional(),
       memberUpdates: z
         .array(
           z.object({
@@ -1249,6 +1595,13 @@ export const Actions = {
         geminiReady: config.gemini.sessionStatus === "lista" ? 1 : 0,
         deepseekReady: config.deepseek.sessionStatus === "lista" ? 1 : 0,
         membersJson: JSON.stringify(config),
+        projectMemory:
+          args.projectMemory !== undefined
+            ? args.projectMemory?.trim() || null
+            : (current?.projectMemory ?? null),
+        theme: args.theme ?? current?.theme ?? "oscuro",
+        scheduleDailyLimit:
+          args.scheduleDailyLimit ?? current?.scheduleDailyLimit ?? 3,
         onboardedAt:
           args.onboarded === true
             ? (current?.onboardedAt ?? new Date())
@@ -1269,6 +1622,7 @@ export const Actions = {
       };
     },
   }),
+
 
   sendOrder: defineAction({
     description:
@@ -1295,160 +1649,9 @@ export const Actions = {
       message: z.string(),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      if (args.attachment?.dataUrl && !args.attachment.dataUrl.startsWith("data:")) {
-        throw new Error("El adjunto no llegó como archivo válido (dataUrl). Probá adjuntarlo de nuevo.");
-      }
-      const all = await db.select().from(schema.missions);
-      const active = all.find(
-        (m) => m.status === "executando" || m.status === "aguardando",
-      );
-      if (active) {
-        throw new Error(
-          `Ya hay una misión en ejecución (#${active.id}). Esperá a que cierre o cancelala antes de mandar otra orden.`,
-        );
-      }
-      const parent = args.parentMissionId
-        ? (all.find((m) => m.id === args.parentMissionId) ?? null)
-        : null;
-      if (args.parentMissionId && !parent) {
-        throw new Error(`La misión #${args.parentMissionId} no existe para continuarla.`);
-      }
-      const settings = await getSettings(ctx);
-      const owner = ownerLabel(settings);
-      const externals = enabledExternals(settings, args.excludeMemberIds);
-      const { defs, debateSkipped } = buildStepDefs(externals, args.debate);
-      const now = new Date();
-      const [mission] = await db
-        .insert(schema.missions)
-        .values({
-          parentId: parent?.id ?? null,
-          orderText: args.text,
-          mode: args.mode,
-          status: "executando",
-          debate: args.debate ? 1 : 0,
-          attachmentName: args.attachment?.name ?? null,
-          attachmentType: args.attachment?.type || null,
-          attachmentData: args.attachment?.dataUrl ?? null,
-          attachmentText: args.attachment?.text
-            ? args.attachment.text.slice(0, ATTACHMENT_TEXT_STORE_MAX)
-            : null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
-      if (!mission) throw new Error("No pude crear la misión.");
-      for (const def of defs) {
-        await db.insert(schema.steps).values({
-          missionId: mission.id,
-          member: def.member,
-          role: def.role,
-          taskText: def.taskText ?? null,
-          status: "aguardando",
-          sort: def.sort,
-        });
-      }
-      await logEvent(
-        ctx,
-        mission.id,
-        null,
-        "ordem",
-        parent
-          ? `Continuación de la misión #${parent.id} recibida: ${args.text}`
-          : `Orden recibida: ${args.text}`,
-      );
-      if (args.attachment) {
-        await logEvent(
-          ctx,
-          mission.id,
-          null,
-          "info",
-          args.attachment.text
-            ? `Adjunto recibido: ${args.attachment.name} (texto incluido en la orden).`
-            : `Adjunto recibido: ${args.attachment.name} (guardado en el panel; si una IA no puede verlo, se dirá honesto y no se inventará su contenido).`,
-        );
-      }
-      if (debateSkipped) {
-        await logEvent(
-          ctx,
-          mission.id,
-          "mestre",
-          "info",
-          "Debate pedido, pero hay menos de dos miembros externos habilitados: se omite el debate cruzado en esta misión.",
-        );
-      }
-      await logEvent(ctx, mission.id, "mestre", "status", "Mestre conectado. Recibiendo la orden...");
-      ctx.invalidateQueries();
-
-      if (args.mode === "rapido") {
-        try {
-          await runRapido(ctx, mission, owner, parent);
-          return {
-            missionId: mission.id,
-            status: "concluida",
-            message: "✅ Misión terminada en modo rápido.",
-          };
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : "falla desconocida";
-          await db
-            .update(schema.missions)
-            .set({ status: "erro", error: msg, updatedAt: new Date(), finishedAt: new Date() })
-            .where(eq(schema.missions.id, mission.id));
-          await logEvent(ctx, mission.id, "mestre", "erro", `Ejecución interrumpida: ${msg}`);
-          ctx.invalidateQueries();
-          return { missionId: mission.id, status: "erro", message: msg };
-        }
-      }
-
-      const spawned = await ctx.agent.spawnTask(
-        agentMessage(mission, owner, parent, defs, externals),
-        {
-          expectsAction: "reportProgress",
-          dedupeKey: `painel-missao-${mission.id}`,
-        },
-      );
-      if (!spawned.ok) {
-        await db
-          .update(schema.missions)
-          .set({
-            status: "erro",
-            error: spawned.error,
-            updatedAt: new Date(),
-            finishedAt: new Date(),
-          })
-          .where(eq(schema.missions.id, mission.id));
-        await logEvent(
-          ctx,
-          mission.id,
-          "mestre",
-          "erro",
-          `No pude despertar al Mestre: ${spawned.error}. Probá de nuevo o usá el modo rápido.`,
-        );
-        ctx.invalidateQueries();
-        return { missionId: mission.id, status: "erro", message: spawned.error };
-      }
-      await db
-        .update(schema.missions)
-        .set({ taskId: spawned.taskId, updatedAt: new Date() })
-        .where(eq(schema.missions.id, mission.id));
-      await logEvent(
-        ctx,
-        mission.id,
-        "mestre",
-        "status",
-        externals.length
-          ? `El Mestre despertó y asumió el comando del equipo (${externals.map((d) => d.name).join(", ")}).`
-          : "El Mestre despertó; no hay miembros externos habilitados, ejecuta solo.",
-      );
-      ctx.invalidateQueries();
-      return {
-        missionId: mission.id,
-        status: "executando",
-        message: "Orden entregada. El Mestre está comandando al equipo.",
-      };
+      return launchOrder(ctx, args);
     },
   }),
-
   retryStep: defineAction({
     description:
       "Retries one blocked or failed step of a mission (any sort, no fixed maximum): equipe mode wakes the Mestre to call that member again and redo the synthesis; rapido mode re-runs that role directly.",
@@ -1562,7 +1765,7 @@ export const Actions = {
         }
       }
 
-      const spawned = await ctx.agent.spawnTask(retryMessage(mission, step, rows, owner), {
+      const spawned = await ctx.agent.spawnTask(retryMessage(mission, step, rows, owner, await getSettings(ctx)), {
         expectsAction: "reportProgress",
         dedupeKey: `painel-missao-${mission.id}-retry-${step.sort}-${Date.now()}`,
       });
@@ -1709,7 +1912,7 @@ export const Actions = {
       }
 
       const spawned = await ctx.agent.spawnTask(
-        retryBlockedMessage(mission, blocked, rows, owner),
+        retryBlockedMessage(mission, blocked, rows, owner, await getSettings(ctx)),
         {
           expectsAction: "reportProgress",
           dedupeKey: `painel-missao-${mission.id}-retry-blocked-${Date.now()}`,
@@ -2068,6 +2271,96 @@ export const Actions = {
         ok: true,
         message: `Pedido enviado: el Mestre va a abrir la pantalla oficial de ${def.name}. Entrá ahí con tu cuenta y el semáforo se actualiza al verificarse.`,
       };
+    },
+  }),
+
+  createSchedule: defineAction({
+    description:
+      "Creates a scheduled mission (once or daily) that launches on the first panel check after its time, respecting the daily scheduled limit. Can be paused or deleted.",
+    request: z.object({
+      text: z.string().trim().min(1).max(4000),
+      mode: z.enum(["equipe", "rapido"]).default("equipe"),
+      debate: z.boolean().default(false),
+      frequency: z.enum(["una_vez", "diaria"]),
+      runAt: z.string().min(1).max(40),
+    }),
+    response: z.object({ ok: z.boolean(), message: z.string(), schedule: scheduleOut }),
+    async handler(ctx, args) {
+      const runAt = new Date(args.runAt);
+      if (Number.isNaN(runAt.getTime())) {
+        throw new Error("La fecha/hora de la programación no es válida.");
+      }
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const [row] = await db
+        .insert(schema.scheduledMissions)
+        .values({
+          orderText: args.text,
+          mode: args.mode,
+          debate: args.debate ? 1 : 0,
+          frequency: args.frequency,
+          nextRunAt: runAt,
+          enabled: 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      if (!row) throw new Error("No pude guardar la programación.");
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message:
+          runAt <= now
+            ? "Programación guardada: está vencida, corre en la próxima revisión del panel si no hay misión activa ni se pasó el tope diario."
+            : "Programación guardada. Corre en la primera revisión del panel después de su hora.",
+        schedule: toScheduleOut(row),
+      };
+    },
+  }),
+
+  updateSchedule: defineAction({
+    description: "Pauses or resumes a scheduled mission.",
+    request: z.object({
+      scheduleId: z.number().int().positive(),
+      enabled: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.scheduledMissions)
+        .set({ enabled: args.enabled ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.scheduledMissions.id, args.scheduleId));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: args.enabled ? "Programación activada." : "Programación pausada.",
+      };
+    },
+  }),
+
+  deleteSchedule: defineAction({
+    description: "Deletes a scheduled mission.",
+    request: z.object({ scheduleId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.scheduledMissions)
+        .where(eq(schema.scheduledMissions.id, args.scheduleId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  runDueSchedules: defineAction({
+    description:
+      "Checks for due scheduled missions now and launches at most one, respecting the active mission and the daily scheduled limit.",
+    request: z.object({}),
+    response: z.object({ launched: z.number(), message: z.string() }),
+    async handler(ctx) {
+      const r = await runDueSchedules(ctx);
+      return { launched: r.launched, message: r.note };
     },
   }),
 

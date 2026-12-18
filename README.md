@@ -16,7 +16,7 @@ El proyecto original es **OFFTEC Painel Equipe IAs**, de **OFFTEC / Mcsd7** (can
 
 - Proyecto original: <https://github.com/Mcsd7/offtec-painel-equipe-ias>
 
-Todo el crédito de la idea y del panel original es de OFFTEC/Mcsd7. Este fork conserva esa base y la adapta: más IAs en el equipo, semáforo de sesiones, reintento de bloqueadas, voz, adjuntos, modo debate, resumen + detalle, contador de uso del panel, historial con herramientas y aviso al terminar.
+Todo el crédito de la idea y del panel original es de OFFTEC/Mcsd7. Este fork conserva esa base y la adapta: más IAs en el equipo, semáforo de sesiones, reintento de bloqueadas, voz, adjuntos, modo debate, resumen + detalle, contador de uso del panel, historial con herramientas, aviso al terminar, memoria del proyecto, roles decididos por Muse, misiones programadas, verificación de fuentes, exportar en PDF y tema claro/oscuro, con la interfaz organizada por secciones claras para el teléfono.
 
 ---
 
@@ -190,6 +190,30 @@ Todas tus misiones quedan en el **historial** del panel, con herramientas para t
 - Ver el panel en **pantalla completa**.
 - Copiar el resultado final con un toque.
 
+### Memoria del proyecto
+
+En la sección **Memoria** guardás una vez el contexto permanente de tu proyecto y se incluye solo en cada misión nueva, sin repetirlo en cada orden. Podés editarlo o borrarlo cuando quieras. Nunca guardes contraseñas ahí.
+
+### Roles decididos por Muse
+
+No configurás roles: en cada misión, Muse comandante decide el rol concreto de cada IA según tu orden y la fortaleza de cada una, y lo deja claro en el plan y en la tarea de cada paso.
+
+### Misiones programadas
+
+En la sección **Programadas** dejás una orden para una hora o para cada día, en Equipo Real o Rápido, con debate opcional. Podés pausarla, reactivarla o borrarla, y hay un **tope diario** configurable para cuidar tus mensajes gratis. Como el panel no tiene un reloj de fondo propio, una programación corre en la primera revisión del panel después de su hora, si no hay otra misión trabajando ni se pasó el tope diario.
+
+### Verificación de fuentes
+
+Antes de cerrar, el comandante revisa datos, precios, fechas, cifras y enlaces afirmados por el equipo. El resultado cierra con una sección **Verificación de fuentes** que separa lo confirmado (con fuente real), lo dudoso y lo no comprobado. Nunca se inventan fuentes ni enlaces.
+
+### Exportar en PDF
+
+Además de Markdown, cada misión se puede **exportar en PDF** desde el resultado, listo para compartir o guardar en el teléfono. El PDF se genera en el propio teléfono, sin subir tu resultado a ningún servicio.
+
+### Tema claro y oscuro
+
+El botón **Tema claro / Tema oscuro** del encabezado cambia la interfaz y recuerda tu elección. La interfaz está organizada en secciones numeradas y claras para el teléfono: tu orden, resultado, equipo, programadas, memoria e historial, con botones grandes y una acción principal por sección.
+
 ### Aviso al terminar
 
 Cuando una misión termina —bien, con bloqueos o cancelada— el panel te muestra un **aviso de fin** con el estado final, para que no tengás que estar mirando la pantalla mientras el equipo trabaja. Si alguna IA quedó bloqueada, el aviso lo indica y podés reintentar solo esa parte.
@@ -230,7 +254,7 @@ Para que no haya sorpresas, esto es lo que el panel **no** puede prometer:
 1. Descargás el ZIP, lo adjuntás a un chat nuevo con tu Muse y pegás el mensaje de [`INSTALAR.md`](INSTALAR.md).
 2. Conectás ChatGPT, Gemini y DeepSeek en sus pantallas oficiales (y, solo si querés, encendés alguna opcional).
 3. Abrís el panel, tocás **Probar conexión** y mandás tu orden escrita por vos, dictada por voz o con adjuntos.
-4. El equipo trabaja en **Equipo Real** o en **Rápido**, con semáforo de sesiones, reintento de bloqueadas, debate si lo pedís, resumen + detalle, contador de uso del panel, historial con herramientas y aviso al terminar.
+4. El equipo trabaja en **Equipo Real** o en **Rápido**, con semáforo de sesiones, reintento de bloqueadas, debate si lo pedís, resumen + detalle, contador de uso del panel, historial con herramientas, aviso al terminar, memoria del proyecto, roles decididos por Muse, misiones programadas, verificación de fuentes, exportar en PDF y tema claro/oscuro.
 
 Proyecto original de **OFFTEC / Mcsd7**: <https://github.com/Mcsd7/offtec-painel-equipe-ias>
 Fork de Lenner, en español, con el equipo ampliado.
