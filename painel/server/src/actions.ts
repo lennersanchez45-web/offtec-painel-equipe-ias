@@ -7,7 +7,7 @@ import {
 import { asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 
-export const APP_VERSION = "3.1.0";
+export const APP_VERSION = "4.1.0";
 
 /**
  * Equipo configurable. Activos por defecto: ChatGPT, Gemini y DeepSeek.
@@ -44,6 +44,10 @@ type ExternalId = z.infer<typeof externalEnum>;
 
 const sessionStatusEnum = z.enum(["desconocida", "lista", "limite", "caida"]);
 type SessionStatus = z.infer<typeof sessionStatusEnum>;
+const responseLengthEnum = z.enum(["corta", "normal", "detallada"]);
+type ResponseLength = z.infer<typeof responseLengthEnum>;
+const toneEnum = z.enum(["simple", "tecnico", "ventas"]);
+type Tone = z.infer<typeof toneEnum>;
 
 interface MemberDef {
   id: MemberId;
@@ -91,6 +95,7 @@ type SettingsRow = typeof schema.settings.$inferSelect;
 type MissionRow = typeof schema.missions.$inferSelect;
 type StepRow = typeof schema.steps.$inferSelect;
 type ScheduleRow = typeof schema.scheduledMissions.$inferSelect;
+type ConversationRow = typeof schema.conversations.$inferSelect;
 
 interface MemberConfig {
   enabled: boolean;
@@ -302,8 +307,16 @@ function capSummary(text: string | null | undefined): string | null {
   return lines.length ? lines.join("\n") : null;
 }
 
+const conversationOut = z.object({
+  id: z.number(), title: z.string(), memory: z.string().nullable(),
+  missionCount: z.number(), createdAt: z.string(), updatedAt: z.string(),
+});
 const missionOut = z.object({
   id: z.number(),
+  conversationId: z.number().nullable(),
+  favorite: z.boolean(),
+  responseLength: responseLengthEnum,
+  tone: toneEnum,
   parentId: z.number().nullable(),
   orderText: z.string(),
   mode: z.enum(["equipe", "rapido"]),
@@ -364,6 +377,9 @@ const scheduleOut = z.object({
   orderText: z.string(),
   mode: z.enum(["equipe", "rapido"]),
   debate: z.boolean(),
+  conversationId: z.number().nullable(),
+  responseLength: responseLengthEnum,
+  tone: toneEnum,
   frequency: z.enum(["una_vez", "diaria"]),
   nextRunAt: z.string(),
   lastRunAt: z.string().nullable(),
@@ -379,6 +395,9 @@ function toScheduleOut(s: ScheduleRow) {
     orderText: s.orderText,
     mode: s.mode,
     debate: s.debate === 1,
+    conversationId: s.conversationId,
+    responseLength: s.responseLength,
+    tone: s.tone,
     frequency: s.frequency,
     nextRunAt: s.nextRunAt.toISOString(),
     lastRunAt: s.lastRunAt ? s.lastRunAt.toISOString() : null,
@@ -409,6 +428,10 @@ const memberOut = z.object({
 function toMissionOut(m: MissionRow, includeAttachmentBody = true) {
   return {
     id: m.id,
+    conversationId: m.conversationId,
+    favorite: m.favorite === 1,
+    responseLength: m.responseLength,
+    tone: m.tone,
     parentId: m.parentId,
     orderText: m.orderText,
     mode: m.mode,
@@ -584,6 +607,28 @@ function projectMemoryBlock(settings: SettingsRow | null): string {
   ].join("\n");
 }
 
+function conversationMemoryBlock(conversation: ConversationRow | null, settings: SettingsRow | null): string {
+  const memory = conversation?.memory?.trim() || settings?.projectMemory?.trim();
+  if (!memory) return "";
+  return ["", `MEMORIA DE ESTA CONVERSACIÓN${conversation ? ` (${conversation.title})` : ""} (contexto permanente; aplicalo sin que el dueño lo repita):`, memory.slice(0, 4000)].join("\n");
+}
+function styleBlock(length: ResponseLength, tone: Tone): string {
+  const lengths = { corta: "corta y directa, solo lo esencial", normal: "normal, completa sin rodeos", detallada: "detallada, con pasos, razones y ejemplos útiles" };
+  const tones = { simple: "simple y claro, sin tecnicismos innecesarios", tecnico: "técnico y preciso", ventas: "de ventas, persuasivo sin acosar ni inventar" };
+  return `\nESTILO PEDIDO: respuesta ${lengths[length]}; tono ${tones[tone]}. Aplicalo a todo el equipo y a la síntesis.`;
+}
+async function ensureConversation(ctx: Ctx, id?: number): Promise<ConversationRow> {
+  const db = ctx.db<typeof schema>();
+  let rows = await db.select().from(schema.conversations).orderBy(asc(schema.conversations.id));
+  if (!rows.length) {
+    const settings = await getSettings(ctx); const now = new Date();
+    await db.insert(schema.conversations).values({ id: 1, title: "Conversación general", memory: settings?.projectMemory ?? null, createdAt: now, updatedAt: now });
+    rows = await db.select().from(schema.conversations).orderBy(asc(schema.conversations.id));
+  }
+  const found = id ? rows.find((r) => r.id === id) : undefined;
+  if (id && !found) throw new Error(`La conversación #${id} no existe.`);
+  return found ?? rows[0]!;
+}
 const SOURCE_VERIFICATION_BLOCK = [
   `VERIFICACIÓN DE FUENTES (obligatorio antes de la síntesis):`,
   `- Revisá cada dato, precio, fecha, cifra y enlace que afirmen las IAs o vos.`,
@@ -657,6 +702,7 @@ function agentMessage(
   defs: StepDef[],
   externals: MemberDef[],
   settings: SettingsRow | null = null,
+  conversation: ConversationRow | null = null,
 ): string {
   const synthesisSort = defs[defs.length - 1]!.sort;
   const externalLines = externals.length
@@ -683,7 +729,8 @@ function agentMessage(
     `ORDEN:`,
     mission.orderText,
     parentContextBlock(parent),
-    projectMemoryBlock(settings),
+    conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
     attachmentBlock(mission),
     ``,
     `EQUIPO HABILITADO EN ESTA MISIÓN (cuentas gratuitas del dueño en tu navegador; no llames a ningún otro miembro):`,
@@ -735,6 +782,7 @@ function retryMessage(
   steps: StepRow[],
   owner: string,
   settings: SettingsRow | null = null,
+  conversation: ConversationRow | null = null,
 ): string {
   const name = memberName(step.member);
   const synthesis = steps[steps.length - 1]!;
@@ -749,7 +797,8 @@ function retryMessage(
     `ORDEN ORIGINAL:`,
     mission.orderText,
     step.taskText ? `\nTAREA QUE SE HABÍA DESPACHADO: ${step.taskText}` : "",
-    projectMemoryBlock(settings),
+    conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
     attachmentBlock(mission),
     ``,
     `ENTREGAS YA REGISTRADAS EN LA MISIÓN:`,
@@ -787,6 +836,7 @@ function retryBlockedMessage(
   steps: StepRow[],
   owner: string,
   settings: SettingsRow | null = null,
+  conversation: ConversationRow | null = null,
 ): string {
   const synthesis = steps[steps.length - 1]!;
   const memberSteps = blocked.filter((s) => s.sort !== synthesis.sort);
@@ -797,7 +847,8 @@ function retryBlockedMessage(
     ``,
     `ORDEN ORIGINAL:`,
     mission.orderText,
-    projectMemoryBlock(settings),
+    conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
     attachmentBlock(mission),
     ``,
     `PASOS A REINTENTAR:`,
@@ -854,6 +905,7 @@ function verifySessionsMessage(owner: string, externals: MemberDef[]): string {
  */
 async function rapidoSynthesis(ctx: Ctx, mission: MissionRow, owner: string) {
   const settings = await getSettings(ctx);
+  const conversation = await ensureConversation(ctx, mission.conversationId ?? undefined).catch(() => null);
   const db = ctx.db<typeof schema>();
   const rows = await db
     .select()
@@ -865,7 +917,8 @@ async function rapidoSynthesis(ctx: Ctx, mission: MissionRow, owner: string) {
   const r = await ctx.inference.complete(
     [
       `Sos el Mestre cerrando una misión en modo rápido: vos mismo ejecutaste los papeles de abajo y las cuentas reales de las IAs NO fueron accionadas; nunca atribuyas las entregas a esas cuentas, referite a los papeles. Orden de ${owner}: "${mission.orderText}".`,
-      projectMemoryBlock(settings),
+      conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
       attachmentBlock(mission),
       ``,
       SOURCE_VERIFICATION_BLOCK,
@@ -931,6 +984,7 @@ async function rapidoRoleDelivery(
 ): Promise<string> {
   const name = memberName(step.member);
   const settings = await getSettings(ctx);
+  const conversation = await ensureConversation(ctx, mission.conversationId ?? undefined).catch(() => null);
   let debateContext = "";
   if (step.role.startsWith("Debate")) {
     const db = ctx.db<typeof schema>();
@@ -952,7 +1006,8 @@ async function rapidoRoleDelivery(
     [
       `Sos el Mestre ejecutando, en modo rápido, el papel de ${step.role} (papel inspirado en ${name}, pero vos NO sos ${name} y su cuenta real no fue accionada). Orden original de ${owner}: "${mission.orderText}".`,
       parentContextBlock(parent),
-      projectMemoryBlock(settings),
+      conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
       attachmentBlock(mission),
       step.taskText ? `\nTu tarea en este papel: ${step.taskText}.` : "",
       debateContext,
@@ -1063,11 +1118,13 @@ async function runRapido(
   await logEvent(ctx, mission.id, "mestre", "status", "El Mestre asumió la misión y está armando el plan.");
 
   const settings = await getSettings(ctx);
+  const conversation = await ensureConversation(ctx, mission.conversationId ?? undefined).catch(() => null);
   const planResult = await ctx.inference.complete(
     [
       `Sos el Mestre comandando un equipo. Orden de ${owner}: "${mission.orderText}".`,
       parentContextBlock(parent),
-      projectMemoryBlock(settings),
+      conversationMemoryBlock(conversation, settings),
+    styleBlock(mission.responseLength, mission.tone),
       attachmentBlock(mission),
       ``,
       `Armá un plan corto y directo (máximo 5 líneas). Vos decidís el rol concreto de cada IA según la orden y su fortaleza (el dueño no configura roles): definí rol y tarea concreta de cada papel habilitado, empezando cada tarea con "Rol: ..." :`,
@@ -1136,6 +1193,9 @@ interface LaunchArgs {
   debate: boolean;
   excludeMemberIds: MemberId[];
   scheduledId?: number;
+  conversationId?: number;
+  responseLength?: ResponseLength;
+  tone?: Tone;
   attachment?: {
     name: string;
     type: string;
@@ -1167,6 +1227,7 @@ async function launchOrder(ctx: Ctx, args: LaunchArgs) {
     throw new Error(`La misión #${args.parentMissionId} no existe para continuarla.`);
   }
   const settings = await getSettings(ctx);
+  const conversation = await ensureConversation(ctx, args.conversationId ?? parent?.conversationId ?? undefined);
   const owner = ownerLabel(settings);
   const externals = enabledExternals(settings, args.excludeMemberIds);
   const { defs, debateSkipped } = buildStepDefs(externals, args.debate);
@@ -1174,6 +1235,10 @@ async function launchOrder(ctx: Ctx, args: LaunchArgs) {
   const [mission] = await db
     .insert(schema.missions)
     .values({
+      conversationId: conversation.id,
+      responseLength: args.responseLength ?? "normal",
+      tone: args.tone ?? "simple",
+      scheduledId: args.scheduledId ?? null,
       parentId: parent?.id ?? null,
       orderText: args.text,
       mode: args.mode,
@@ -1253,7 +1318,7 @@ async function launchOrder(ctx: Ctx, args: LaunchArgs) {
   }
 
   const spawned = await ctx.agent.spawnTask(
-    agentMessage(mission, owner, parent, defs, externals, settings),
+    agentMessage(mission, owner, parent, defs, externals, settings, conversation),
     {
       expectsAction: "reportProgress",
       dedupeKey: `painel-missao-${mission.id}`,
@@ -1344,6 +1409,9 @@ async function runDueSchedules(ctx: Ctx): Promise<{ launched: number; note: stri
       debate: sc.debate === 1,
       excludeMemberIds: [],
       scheduledId: sc.id,
+      conversationId: sc.conversationId ?? undefined,
+      responseLength: sc.responseLength,
+      tone: sc.tone,
     });
     const next =
       sc.frequency === "diaria"
@@ -1385,6 +1453,8 @@ export const Actions = {
       "Returns the panel state: selected or latest mission with steps and the full live event log, searchable/filterable mission history, configurable team members with honest session semaphore, today's panel usage counter and scoreboard, owner settings and panel version.",
     request: z.object({
       missionId: z.number().int().positive().optional(),
+      conversationId: z.number().int().positive().optional(),
+      favoritesOnly: z.boolean().default(false),
       search: z.string().max(200).optional(),
       statusFilter: z.string().max(30).optional(),
       memberFilter: z.string().max(30).optional(),
@@ -1392,6 +1462,8 @@ export const Actions = {
     }),
     response: z.object({
       mission: missionOut.nullable(),
+      conversations: z.array(conversationOut),
+      activeConversationId: z.number(),
       steps: z.array(stepOut),
       events: z.array(eventOut),
       history: z.array(missionOut),
@@ -1409,16 +1481,19 @@ export const Actions = {
       // Revisión de programadas vencidas al abrir/actualizar el panel.
       await runDueSchedules(ctx).catch(() => undefined);
       const db = ctx.db<typeof schema>();
+      const activeConversation = await ensureConversation(ctx, args.conversationId);
+      const conversationRows = await db.select().from(schema.conversations).orderBy(asc(schema.conversations.id));
       const all = await db
         .select()
         .from(schema.missions)
         .orderBy(desc(schema.missions.id));
+      const inConversation = all.filter((m) => (m.conversationId ?? 1) === activeConversation.id);
       const active =
         all.find((m) => m.status === "executando" || m.status === "aguardando") ?? null;
       let mission =
         (args.missionId ? all.find((m) => m.id === args.missionId) : undefined) ??
-        active ??
-        all[0] ??
+        (active && (active.conversationId ?? 1) === activeConversation.id ? active : undefined) ??
+        inConversation[0] ??
         null;
       if (mission) mission = await reconcile(ctx, mission);
 
@@ -1448,7 +1523,8 @@ export const Actions = {
           ? allSteps.filter((s) => s.member === memberFilter).map((s) => s.missionId)
           : [],
       );
-      const filtered = all.filter((m) => {
+      const filtered = inConversation.filter((m) => {
+        if (args.favoritesOnly && m.favorite !== 1) return false;
         if (term) {
           const haystack = [
             m.orderText,
@@ -1473,10 +1549,11 @@ export const Actions = {
 
       const settings = await getSettings(ctx);
       const members = buildMembers(settings, all, allSteps);
-      const schedules = await db
+      const schedules = (await db
         .select()
         .from(schema.scheduledMissions)
-        .orderBy(asc(schema.scheduledMissions.nextRunAt));
+        .orderBy(asc(schema.scheduledMissions.nextRunAt)))
+        .filter((sc) => (sc.conversationId ?? 1) === activeConversation.id);
       const todayKey = dayKey(new Date());
       const scheduledToday = all.filter(
         (m) => m.scheduledId != null && dayKey(m.createdAt) === todayKey,
@@ -1484,6 +1561,8 @@ export const Actions = {
 
       return {
         mission: mission ? toMissionOut(mission) : null,
+        conversations: conversationRows.map((c) => ({ id: c.id, title: c.title, memory: c.memory, missionCount: all.filter((m) => (m.conversationId ?? 1) === c.id).length, createdAt: c.createdAt.toISOString(), updatedAt: c.updatedAt.toISOString() })),
+        activeConversationId: activeConversation.id,
         steps: steps.map((s) => ({
           id: s.id,
           member: s.member,
@@ -1631,6 +1710,9 @@ export const Actions = {
       text: z.string().trim().min(1).max(4000),
       mode: z.enum(["equipe", "rapido"]).default("equipe"),
       parentMissionId: z.number().int().positive().optional(),
+      conversationId: z.number().int().positive().optional(),
+      responseLength: responseLengthEnum.default("normal"),
+      tone: toneEnum.default("simple"),
       debate: z.boolean().default(false),
       excludeMemberIds: z.array(memberEnum).max(10).default([]),
       attachment: z
@@ -1765,7 +1847,7 @@ export const Actions = {
         }
       }
 
-      const spawned = await ctx.agent.spawnTask(retryMessage(mission, step, rows, owner, await getSettings(ctx)), {
+      const spawned = await ctx.agent.spawnTask(retryMessage(mission, step, rows, owner, await getSettings(ctx), await ensureConversation(ctx, mission.conversationId ?? undefined).catch(() => null)), {
         expectsAction: "reportProgress",
         dedupeKey: `painel-missao-${mission.id}-retry-${step.sort}-${Date.now()}`,
       });
@@ -1912,7 +1994,7 @@ export const Actions = {
       }
 
       const spawned = await ctx.agent.spawnTask(
-        retryBlockedMessage(mission, blocked, rows, owner, await getSettings(ctx)),
+        retryBlockedMessage(mission, blocked, rows, owner, await getSettings(ctx), await ensureConversation(ctx, mission.conversationId ?? undefined).catch(() => null)),
         {
           expectsAction: "reportProgress",
           dedupeKey: `painel-missao-${mission.id}-retry-blocked-${Date.now()}`,
@@ -2240,7 +2322,11 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), message: z.string() }),
     async handler(ctx, args) {
       const def = memberDef(args.member)!;
-      const owner = ownerLabel(await getSettings(ctx));
+      const currentSettings = await getSettings(ctx);
+      const owner = ownerLabel(currentSettings);
+      const cfg = parseConfig(currentSettings);
+      cfg[args.member] = { ...cfg[args.member], enabled: true };
+      await saveConfig(ctx, currentSettings, cfg);
       await updateMemberSession(
         ctx,
         args.member,
@@ -2253,9 +2339,9 @@ export const Actions = {
         [
           `PANEL EQUIPO DE IAs — LOGIN DE CUENTA DEL EQUIPO.`,
           ``,
-          `${owner} tocó "Pedir login" para ${def.name} en el panel. Abrí la pantalla oficial de ${def.name} (${def.url}) en tu navegador:`,
+          `${owner} tocó "Conectar" para ${def.name} en el panel. Abrí la pantalla oficial de ${def.name} (${def.url}) en tu navegador:`,
           `- Si la cuenta ya está logueada, reportá reportSessionStatus con member="${args.member}", sessionStatus="lista" y una nota breve, y confirmáselo a ${owner} en el chat.`,
-          `- Si está deslogueada, presentale la pantalla oficial de login para que entre con su cuenta gratuita. La contraseña solo en esa pantalla oficial: NUNCA pidas contraseña, código ni credencial en el chat.`,
+          `- Si está deslogueada, guialo paso a paso en la pantalla oficial de login para que entre él con su cuenta gratuita; no escribas su contraseña. La contraseña solo en esa pantalla oficial: NUNCA pidas contraseña, código ni credencial en el chat.`,
           `- Después de que entre, verificá que quedó logueada y reportá reportSessionStatus con sessionStatus="lista"; si hay límite o verificación pendiente, reportá "limite" o "desconocida" con la nota honesta.`,
           `Sé corto y directo, en español.`,
         ].join("\n"),
@@ -2281,6 +2367,9 @@ export const Actions = {
       text: z.string().trim().min(1).max(4000),
       mode: z.enum(["equipe", "rapido"]).default("equipe"),
       debate: z.boolean().default(false),
+      conversationId: z.number().int().positive().optional(),
+      responseLength: responseLengthEnum.default("normal"),
+      tone: toneEnum.default("simple"),
       frequency: z.enum(["una_vez", "diaria"]),
       runAt: z.string().min(1).max(40),
     }),
@@ -2298,6 +2387,9 @@ export const Actions = {
           orderText: args.text,
           mode: args.mode,
           debate: args.debate ? 1 : 0,
+          conversationId: (await ensureConversation(ctx, args.conversationId)).id,
+          responseLength: args.responseLength,
+          tone: args.tone,
           frequency: args.frequency,
           nextRunAt: runAt,
           enabled: 1,
@@ -2364,6 +2456,53 @@ export const Actions = {
     },
   }),
 
+  createConversation: defineAction({
+    description: "Creates a separate project conversation with its own memory and missions.",
+    request: z.object({ title: z.string().trim().min(1).max(80), memory: z.string().max(4000).nullable().optional() }),
+    response: z.object({ ok: z.boolean(), conversation: conversationOut, message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>(); const now = new Date();
+      const [row] = await db.insert(schema.conversations).values({ title: args.title, memory: args.memory?.trim() || null, createdAt: now, updatedAt: now }).returning();
+      if (!row) throw new Error("No pude crear la conversación.");
+      ctx.invalidateQueries();
+      return { ok: true, message: `Conversación «${row.title}» creada.`, conversation: { id: row.id, title: row.title, memory: row.memory, missionCount: 0, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() } };
+    },
+  }),
+  updateConversation: defineAction({
+    description: "Renames a conversation or saves/clears its own project memory.",
+    request: z.object({ conversationId: z.number().int().positive(), title: z.string().trim().min(1).max(80).optional(), memory: z.string().max(4000).nullable().optional() }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>(); const row = await ensureConversation(ctx, args.conversationId);
+      await db.update(schema.conversations).set({ title: args.title ?? row.title, memory: args.memory !== undefined ? args.memory?.trim() || null : row.memory, updatedAt: new Date() }).where(eq(schema.conversations.id, row.id));
+      ctx.invalidateQueries(); return { ok: true, message: "Conversación guardada." };
+    },
+  }),
+  deleteConversation: defineAction({
+    description: "Deletes an empty conversation; conversations with missions or schedules are kept.",
+    request: z.object({ conversationId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>(); const row = await ensureConversation(ctx, args.conversationId);
+      const missions = await db.select().from(schema.missions); const schedules = await db.select().from(schema.scheduledMissions);
+      if (missions.some((m) => (m.conversationId ?? 1) === row.id) || schedules.some((sc) => (sc.conversationId ?? 1) === row.id)) return { ok: false, message: "No borro una conversación con misiones o programadas. Queda guardada." };
+      const all = await db.select().from(schema.conversations);
+      if (all.length <= 1) return { ok: false, message: "Debe quedar al menos una conversación." };
+      await db.delete(schema.conversations).where(eq(schema.conversations.id, row.id)); ctx.invalidateQueries();
+      return { ok: true, message: "Conversación vacía borrada." };
+    },
+  }),
+  toggleFavorite: defineAction({
+    description: "Marks or unmarks a mission as favorite.",
+    request: z.object({ missionId: z.number().int().positive(), favorite: z.boolean() }),
+    response: z.object({ ok: z.boolean(), favorite: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db.update(schema.missions).set({ favorite: args.favorite ? 1 : 0, updatedAt: new Date() }).where(eq(schema.missions.id, args.missionId));
+      ctx.invalidateQueries();
+      return { ok: true, favorite: args.favorite, message: args.favorite ? "Misión marcada como favorita." : "Misión quitada de favoritos." };
+    },
+  }),
   pingMestre: defineAction({
     description:
       "Real connection test: round-trips a short inference through the Mestre and returns its reply and latency.",

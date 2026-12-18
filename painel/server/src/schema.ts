@@ -1,8 +1,21 @@
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
+export const conversations = sqliteTable("conversations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull(),
+  /** Memoria propia de esta conversación/proyecto. */
+  memory: text("memory"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export const missions = sqliteTable("missions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  conversationId: integer("conversation_id"),
   parentId: integer("parent_id"),
+  favorite: integer("favorite").notNull().default(0),
+  responseLength: text("response_length", { enum: ["corta", "normal", "detallada"] }).notNull().default("normal"),
+  tone: text("tone", { enum: ["simple", "tecnico", "ventas"] }).notNull().default("simple"),
   orderText: text("order_text").notNull(),
   mode: text("mode", { enum: ["equipe", "rapido"] }).notNull(),
   status: text("status", {
@@ -90,6 +103,9 @@ export const scheduledMissions = sqliteTable("scheduled_missions", {
   orderText: text("order_text").notNull(),
   mode: text("mode", { enum: ["equipe", "rapido"] }).notNull(),
   debate: integer("debate").notNull().default(0),
+  conversationId: integer("conversation_id"),
+  responseLength: text("response_length", { enum: ["corta", "normal", "detallada"] }).notNull().default("normal"),
+  tone: text("tone", { enum: ["simple", "tecnico", "ventas"] }).notNull().default("simple"),
   frequency: text("frequency", { enum: ["una_vez", "diaria"] }).notNull(),
   nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }).notNull(),
   lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }),

@@ -212,7 +212,16 @@ Además de Markdown, cada misión se puede **exportar en PDF** desde el resultad
 
 ### Tema claro y oscuro
 
-El botón **Tema claro / Tema oscuro** del encabezado cambia la interfaz y recuerda tu elección. La interfaz está organizada en secciones numeradas y claras para el teléfono: tu orden, resultado, equipo, programadas, memoria e historial, con botones grandes y una acción principal por sección.
+En **Ajustes**, el botón **Tema claro / Tema oscuro** cambia la interfaz y recuerda tu elección. La interfaz es normal, tipo chat: encabezado «Muse esperando», menú con iconos en círculos de colores (**Chat, Equipo, Programadas, Memoria, Historial y Ajustes**), chat grande visible y caja de orden en píldora con **+**, micrófono y enviar. Sin etapas numeradas.
+
+### Ronda 3: conversaciones, favoritos, estilo y compartir
+
+- **Conectar guiado:** cada IA, activa o apagada, tiene botón **Conectar** que guía el ingreso en su pantalla oficial. El semáforo se pone verde solo cuando la sesión queda verificada; no hay marcado manual de «lista».
+- **Conversaciones por proyecto:** botón **＋ Nueva** en Chat para separar proyectos. Cada conversación guarda su memoria, misiones e historial sin mezclar temas; una conversación con misiones no se borra.
+- **Compartir:** botones para compartir el resumen o el PDF por WhatsApp u otra app; si el teléfono no comparte directo, copia el texto o descarga el PDF y lo avisa.
+- **Favoritos:** estrella ☆/★ en misión e historial, con filtro «Solo favoritos».
+- **Largo y tono:** por misión y programada elegís respuesta corta, normal o detallada y tono simple, técnico o ventas; Muse lo aplica a todo el equipo.
+- **Progreso claro:** barra con pasos, porcentaje, tiempo transcurrido, paso actual y cancelar grande.
 
 ### Aviso al terminar
 
@@ -254,7 +263,7 @@ Para que no haya sorpresas, esto es lo que el panel **no** puede prometer:
 1. Descargás el ZIP, lo adjuntás a un chat nuevo con tu Muse y pegás el mensaje de [`INSTALAR.md`](INSTALAR.md).
 2. Conectás ChatGPT, Gemini y DeepSeek en sus pantallas oficiales (y, solo si querés, encendés alguna opcional).
 3. Abrís el panel, tocás **Probar conexión** y mandás tu orden escrita por vos, dictada por voz o con adjuntos.
-4. El equipo trabaja en **Equipo Real** o en **Rápido**, con semáforo de sesiones, reintento de bloqueadas, debate si lo pedís, resumen + detalle, contador de uso del panel, historial con herramientas, aviso al terminar, memoria del proyecto, roles decididos por Muse, misiones programadas, verificación de fuentes, exportar en PDF y tema claro/oscuro.
+4. El equipo trabaja en **Equipo Real** o en **Rápido**, con semáforo de sesiones, reintento de bloqueadas, debate si lo pedís, resumen + detalle, contador de uso del panel, historial con herramientas, aviso al terminar, memoria del proyecto, roles decididos por Muse, misiones programadas, verificación de fuentes, exportar en PDF, tema claro/oscuro, conversaciones por proyecto, favoritos, largo/tono, compartir y progreso claro.
 
 Proyecto original de **OFFTEC / Mcsd7**: <https://github.com/Mcsd7/offtec-painel-equipe-ias>
 Fork de Lenner, en español, con el equipo ampliado.

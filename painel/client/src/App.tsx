@@ -38,6 +38,9 @@ setFailureNoticeText(
 /* ------------------------------------------------------------------ tipos */
 
 type Mode = "equipe" | "rapido";
+type View = "chat" | "equipo" | "programadas" | "memoria" | "historial" | "ajustes";
+type ResponseLength = "corta" | "normal" | "detallada";
+type Tone = "simple" | "tecnico" | "ventas";
 type SessionStatus = "desconocida" | "lista" | "limite" | "caida";
 
 interface MemberInfo {
@@ -54,8 +57,13 @@ interface MemberInfo {
   entregas?: number;
 }
 
+interface Conversation { id:number; title:string; memory?:string|null; missionCount:number; createdAt:string; updatedAt:string }
 interface Mission {
   id: number;
+  conversationId?: number|null;
+  favorite?: boolean;
+  responseLength?: ResponseLength;
+  tone?: Tone;
   parentId: number | null;
   orderText: string;
   mode: Mode | string;
@@ -106,6 +114,9 @@ interface Schedule {
   orderText: string;
   mode: Mode | string;
   debate?: boolean;
+  conversationId?: number|null;
+  responseLength?: ResponseLength;
+  tone?: Tone;
   frequency: "una_vez" | "diaria" | string;
   nextRunAt: string;
   lastRunAt?: string | null;
@@ -125,6 +136,8 @@ interface ScoreRow {
 
 interface PanelState {
   mission: Mission | null;
+  conversations?: Conversation[];
+  activeConversationId?: number;
   steps: Step[];
   events: PanelEvent[];
   history: Mission[];
@@ -156,6 +169,8 @@ interface MemberUpdate {
 interface Rpc {
   getState(args: {
     missionId?: number;
+    conversationId?: number;
+    favoritesOnly?: boolean;
     search?: string;
     statusFilter?: string;
     memberFilter?: string;
@@ -169,8 +184,15 @@ interface Rpc {
     theme?: "oscuro" | "claro";
     scheduleDailyLimit?: number;
   }): Promise<unknown>;
+  createConversation(args:{title:string;memory?:string|null}):Promise<{ok:boolean;conversation:Conversation;message:string}>;
+  updateConversation(args:{conversationId:number;title?:string;memory?:string|null}):Promise<{ok:boolean;message:string}>;
+  deleteConversation(args:{conversationId:number}):Promise<{ok:boolean;message:string}>;
+  toggleFavorite(args:{missionId:number;favorite:boolean}):Promise<{ok:boolean;favorite:boolean;message:string}>;
   createSchedule(args: {
     text: string;
+    conversationId?: number;
+    responseLength?: ResponseLength;
+    tone?: Tone;
     mode: Mode;
     debate: boolean;
     frequency: "una_vez" | "diaria";
@@ -181,6 +203,9 @@ interface Rpc {
   runDueSchedules(args: Record<string, never>): Promise<{ launched: number; message: string }>;
   sendOrder(args: {
     text: string;
+    conversationId?: number;
+    responseLength?: ResponseLength;
+    tone?: Tone;
     mode: Mode;
     parentMissionId?: number;
     debate: boolean;
@@ -667,7 +692,7 @@ function speechCtor(): (new () => SpeechRec) | null {
 /* ---------------------------------------------------------------------- PDF */
 
 /** PDF simple generado en el teléfono, sin librerías: texto envuelto y paginado. */
-function downloadPdf(filename: string, title: string, body: string) {
+function makePdfBlob(title: string, body: string): Blob {
   const clean = (t: string) =>
     t
       .replace(/[“”]/g, '"')
@@ -749,7 +774,10 @@ function downloadPdf(filename: string, title: string, body: string) {
   pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   const bytes = new Uint8Array(pdf.length);
   for (let i = 0; i < pdf.length; i += 1) bytes[i] = pdf.charCodeAt(i) & 0xff;
-  const blob = new Blob([bytes], { type: "application/pdf" });
+  return new Blob([bytes], { type: "application/pdf" });
+}
+function downloadPdf(filename: string, title: string, body: string) {
+  const blob = makePdfBlob(title, body);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -769,6 +797,12 @@ interface SendWarning {
 
 export function App() {
   const queryClient = useQueryClient();
+  const [view, setView] = useState<View>("chat");
+  const [conversationId, setConversationId] = useState<number | null>(() => { try { const v = Number(localStorage.getItem("panel-conversacion")); return v > 0 ? v : null; } catch { return null; } });
+  const [newConversationTitle, setNewConversationTitle] = useState("");
+  const [responseLength, setResponseLength] = useState<ResponseLength>("normal");
+  const [tone, setTone] = useState<Tone>("simple");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [order, setOrder] = useState("");
   const [mode, setMode] = useState<Mode>("equipe");
@@ -808,6 +842,8 @@ export function App() {
   const [schedText, setSchedText] = useState("");
   const [schedMode, setSchedMode] = useState<Mode>("equipe");
   const [schedDebate, setSchedDebate] = useState(false);
+  const [schedLength, setSchedLength] = useState<ResponseLength>("normal");
+  const [schedTone, setSchedTone] = useState<Tone>("simple");
   const [schedFreq, setSchedFreq] = useState<"una_vez" | "diaria">("diaria");
   const [schedWhen, setSchedWhen] = useState(() => {
     const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -837,10 +873,12 @@ export function App() {
   }, []);
 
   const state = useQuery({
-    queryKey: ["state", selectedId, searchDebounced, statusFilter, memberFilter, historyLimit],
+    queryKey: ["state", selectedId, conversationId, favoritesOnly, searchDebounced, statusFilter, memberFilter, historyLimit],
     queryFn: () =>
       rpc.getState({
         ...(selectedId ? { missionId: selectedId } : {}),
+        ...(conversationId ? { conversationId } : {}),
+        favoritesOnly,
         ...(searchDebounced ? { search: searchDebounced } : {}),
         ...(statusFilter ? { statusFilter } : {}),
         ...(memberFilter ? { memberFilter } : {}),
@@ -869,6 +907,9 @@ export function App() {
   const mission = data?.mission ?? null;
   const settings = data?.settings;
   const schedules = data?.schedules ?? [];
+  const conversations = data?.conversations ?? [];
+  const activeConversation = conversations.find((c) => c.id === (data?.activeConversationId ?? conversationId)) ?? conversations[0] ?? null;
+  useEffect(() => { if (activeConversation && conversationId !== activeConversation.id) { setConversationId(activeConversation.id); try { localStorage.setItem("panel-conversacion", String(activeConversation.id)); } catch {} } }, [activeConversation?.id]);
   const themeSyncedRef = useRef(false);
   useEffect(() => {
     if (!themeSyncedRef.current && settings?.theme) {
@@ -968,6 +1009,9 @@ export function App() {
     mutationFn: (excludeMemberIds: string[]) =>
       rpc.sendOrder({
         text: order.trim(),
+        ...(activeConversation ? { conversationId: activeConversation.id } : {}),
+        responseLength,
+        tone,
         mode,
         ...(followUp ? { parentMissionId: followUp.id } : {}),
         debate,
@@ -1114,6 +1158,9 @@ export function App() {
     mutationFn: () =>
       rpc.createSchedule({
         text: schedText.trim(),
+        ...(activeConversation ? { conversationId: activeConversation.id } : {}),
+        responseLength: schedLength,
+        tone: schedTone,
         mode: schedMode,
         debate: schedDebate,
         frequency: schedFreq,
@@ -1159,26 +1206,31 @@ export function App() {
     onSettled: invalidate,
   });
 
+  const createConversation = useMutation({
+    mutationFn: (title: string) => rpc.createConversation({ title }),
+    onSuccess: (r) => { setConversationId(r.conversation.id); setSelectedId(null); setNewConversationTitle(""); setView("chat"); setNotice(r.message); invalidate(); },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo crear la conversación."),
+  });
+  const updateConversation = useMutation({
+    mutationFn: (args: { conversationId: number; title?: string; memory?: string | null }) => rpc.updateConversation(args),
+    onSuccess: (r) => { setNotice(r.message); invalidate(); },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo guardar la conversación."),
+  });
+  const deleteConversation = useMutation({
+    mutationFn: (id: number) => rpc.deleteConversation({ conversationId: id }),
+    onSuccess: (r) => { setNotice(r.message); if (r.ok) { setConversationId(null); setSelectedId(null); } invalidate(); },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo borrar la conversación."),
+  });
+  const favorite = useMutation({
+    mutationFn: (args: { missionId: number; favorite: boolean }) => rpc.toggleFavorite(args),
+    onSuccess: (r) => { setNotice(r.message); invalidate(); },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo cambiar favorito."),
+  });
   function toggleMember(member: MemberInfo, enabled: boolean) {
     setTogglingId(member.id);
     saveSettings.mutate({ memberUpdates: [{ id: member.id, enabled }] });
   }
 
-  function markSessionReady(member: MemberInfo) {
-    setTogglingId(member.id);
-    saveSettings.mutate({
-      memberUpdates: [
-        {
-          id: member.id,
-          sessionStatus: "lista",
-          sessionNote: "Confirmado por ti tras entrar en el sitio oficial",
-        },
-      ],
-    });
-    setNotice(
-      `${member.name} marcada como lista por ti. Si algo falla al enviar, usa “Verificar sesiones”.`,
-    );
-  }
 
   /* -------------------------------------------------------------- enviar */
 
@@ -1205,7 +1257,7 @@ export function App() {
         setOrderError(
           "No hay ninguna IA activada. Activa al menos una en Equipo o usa el modo Rápido.",
         );
-        scrollToId("equipo");
+        setView("equipo");
         return;
       }
       if (blocked.length > 0 || unknown.length > 0) {
@@ -1377,6 +1429,36 @@ export function App() {
     setNotice("PDF generado. Búscalo en Descargas para compartirlo.");
   }
 
+  function missionShareText() {
+    if (!mission) return "";
+    const resumenShare = summaryLines(mission);
+    return [`Misión #${mission.id} — Panel Equipo de IAs`, "", "Orden:", mission.orderText, ...(resumenShare.length ? ["", "Resumen:", ...resumenShare] : []), ...(mission.finalResult ? ["", "Resultado completo:", mission.finalResult] : [])].join("\n");
+  }
+  async function shareMission() {
+    if (!mission) return;
+    const text = missionShareText();
+    try {
+      if (navigator.share) { await navigator.share({ title: `Misión #${mission.id}`, text }); setNotice("Resultado compartido."); return; }
+      throw new Error("sin compartir");
+    } catch {
+      const ok = await copyText(text);
+      setNotice(ok ? "Este teléfono no abrió compartir: copié el resultado para pegarlo en WhatsApp." : "No se pudo compartir ni copiar. Mantén presionado el texto.");
+    }
+  }
+  async function shareMissionPdf() {
+    if (!mission) return;
+    const resumenShare = summaryLines(mission);
+    const body = [`Fecha: ${new Date(mission.createdAt).toLocaleString("es-NI")}`, "", "## Orden", mission.orderText, ...(resumenShare.length ? ["", "## Resumen", ...resumenShare] : []), ...(mission.finalResult ? ["", "## Resultado completo", mission.finalResult] : [])].join("\n");
+    const blob = makePdfBlob(`Misión #${mission.id} - Panel Equipo de IAs`, body);
+    const file = new File([blob], `mision-${mission.id}-panel-equipo-ias.pdf`, { type: "application/pdf" });
+    try {
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) { await navigator.share({ title: `Misión #${mission.id}`, files: [file] }); setNotice("PDF compartido."); return; }
+      throw new Error("sin archivos");
+    } catch {
+      downloadPdf(file.name, `Misión #${mission.id} - Panel Equipo de IAs`, body);
+      setNotice("Este teléfono no compartió el PDF directo: lo descargué para enviarlo por WhatsApp desde Descargas.");
+    }
+  }
   function toggleFullscreen() {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -1399,6 +1481,9 @@ export function App() {
     setOrder(m.orderText);
     setMode(m.mode === "rapido" ? "rapido" : "equipe");
     setDebate(Boolean(m.debate));
+    setResponseLength(m.responseLength ?? "normal");
+    setTone(m.tone ?? "simple");
+    if (m.conversationId) setConversationId(m.conversationId);
     setFollowUp(null);
     setAttachment(null);
     setAttachNote(
@@ -1407,7 +1492,7 @@ export function App() {
         : "",
     );
     setOrderError("");
-    scrollToId("orden");
+    setView("chat");
     setTimeout(() => orderRef.current?.focus(), 350);
     setNotice(`Orden de la misión #${m.id} copiada al cuadro. Revísala y envía cuando quieras.`);
   }
@@ -1416,7 +1501,7 @@ export function App() {
     setFollowUp({ id: m.id, orderText: m.orderText });
     setOrder("");
     setOrderError("");
-    scrollToId("orden");
+    setView("chat");
     setTimeout(() => orderRef.current?.focus(), 350);
   }
 
@@ -1503,88 +1588,38 @@ export function App() {
 
   return (
     <main className="app-shell mx-auto w-full max-w-3xl px-3 pt-4 text-[var(--text)] sm:px-4">
-      {/* ---------------------------------------------------------- encabezado */}
-      <header className="space-y-3">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-black tracking-tight">Panel Equipo de IAs</h1>
-            <p className="text-sm text-[var(--dim)]">
-              {ownerName ? `Hola, ${ownerName}. ` : ""}
-              El Comandante reparte tu orden entre las IAs activadas.
-              {data?.version ? ` · v${data.version}` : ""}
-            </p>
+      <header className="space-y-4">
+        <div className="flex items-center gap-3">
+          <span aria-hidden="true" className="inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-2xl">🤖</span>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl font-black tracking-tight">{isActive ? "Muse trabajando" : "Muse esperando"}</h1>
+            <p className="text-sm text-[var(--dim)]">Ejecutor real{data?.version ? ` · v${data.version}` : ""}{ownerName ? ` · Hola, ${ownerName}` : ""}</p>
           </div>
-          <Avatar id="mestre" name="Comandante" size={52} />
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          <button type="button" className="btn px-2 text-[15px]" onClick={toggleFullscreen}>
-            {isFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
-          </button>
-          <button
-            type="button"
-            className="btn px-2 text-[15px]"
-            aria-pressed={theme === "claro"}
-            onClick={() => {
-              const next = theme === "claro" ? "oscuro" : "claro";
-              setTheme(next);
-              saveSettings.mutate({ theme: next });
-            }}
-          >
-            {theme === "claro" ? "🌙 Tema oscuro" : "☀️ Tema claro"}
-          </button>
-          <button
-            type="button"
-            className="btn px-2 text-[15px]"
-            disabled={ping.isPending}
-            onClick={() => ping.mutate()}
-          >
-            {ping.isPending ? "Probando…" : "Probar conexión"}
-          </button>
-        </div>
-        {pingResult && (
-          <p className="card text-[15px]" role="status">
-            <strong>Comandante:</strong> {pingResult}
-          </p>
-        )}
-        {notifSupported && Notification.permission === "default" && (
-          <button
-            type="button"
-            className="btn btn-ghost w-full"
-            onClick={() => {
-              void Notification.requestPermission().then((p) =>
-                setNotice(
-                  p === "granted"
-                    ? "Avisos activados: te avisaré cuando una misión termine."
-                    : "Avisos no activados. Igual verás el aviso dentro del panel.",
-                ),
-              );
-            }}
-          >
-            Activar aviso cuando una misión termine
-          </button>
-        )}
+        <p className="text-[15px] leading-relaxed text-[var(--dim)]">Tú mandas la orden, él verifica sesiones y comanda a {enabledMembers.map((m) => m.name).join(", ") || "tu equipo"} por detrás.</p>
+        <nav className="grid grid-cols-2 gap-x-4 gap-y-3" aria-label="Menú del panel">
+          {([
+            ["chat", "💬", "Chat", "#ffd9c2"],
+            ["equipo", "👥", "Equipo", "#c7ddff"],
+            ["programadas", "📅", "Programadas", "#ffe08a"],
+            ["memoria", "🧠", "Memoria", "#ffc7dd"],
+            ["historial", "🕘", "Historial", "#d9d2ff"],
+            ["ajustes", "⚙️", "Ajustes", "#e5e5e5"],
+          ] as [View, string, string, string][]).map(([id, icon, label, bg]) => (
+            <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)} className={`flex min-h-[64px] items-center gap-3 rounded-2xl px-2 text-left text-lg font-bold ${view === id ? "bg-white/10 ring-2 ring-[var(--accent)]" : ""}`}>
+              <span aria-hidden="true" className="inline-flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-2xl" style={{ background: bg }}>{icon}</span>
+              {label}
+            </button>
+          ))}
+        </nav>
+        {pingResult && <p className="card text-[15px]" role="status"><strong>Comandante:</strong> {pingResult}</p>}
       </header>
-
-      <nav className="mt-4 grid grid-cols-3 gap-2" aria-label="Secciones del panel">
-        {[
-          ["orden", "1. Tu orden"],
-          ["mision", "2. Resultado"],
-          ["equipo", "3. Equipo"],
-          ["programadas", "4. Programadas"],
-          ["memoria", "5. Memoria"],
-          ["historial", "6. Historial"],
-        ].map(([id, label]) => (
-          <button key={id} type="button" className="btn btn-sm px-2" onClick={() => scrollToId(id ?? "")}>
-            {label}
-          </button>
-        ))}
-      </nav>
 
       {finishedBanner && (
         <div className="mt-4 rounded-2xl border border-emerald-500/60 bg-emerald-500/15 p-4" role="alert">
           <p className="text-lg font-extrabold">✅ {finishedBanner}</p>
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <button type="button" className="btn btn-primary" onClick={() => scrollToId("mision")}>
+            <button type="button" className="btn btn-primary" onClick={() => setView("chat")}>
               Ver resultado
             </button>
             <button type="button" className="btn" onClick={() => setFinishedBanner("")}>
@@ -1631,165 +1666,23 @@ export function App() {
         </section>
       )}
 
-      {/* --------------------------------------------------------------- orden */}
-      <section id="orden" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Nueva orden">
-        <h2 className="text-xl font-extrabold">Tu orden</h2>
-
-        {followUp && (
-          <div className="rounded-2xl border border-[var(--accent)]/60 bg-[var(--accent)]/10 p-3">
-            <p className="text-[15px]">
-              <strong>Seguimiento de la misión #{followUp.id}:</strong>{" "}
-              <span className="text-[var(--dim)]">{followUp.orderText}</span>
-            </p>
-            <button type="button" className="btn btn-sm mt-2" onClick={() => setFollowUp(null)}>
-              Quitar seguimiento
-            </button>
+      {view === "chat" && (
+        <section className="card mt-4 space-y-3" aria-label="Conversación del proyecto">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold">Conversación</h2>
+            <span className="chip border-zinc-500/50 text-zinc-200">{activeConversation?.missionCount ?? 0} misiones</span>
           </div>
-        )}
-
-        <form onSubmit={submit} className="space-y-4">
-          <label className="block">
-            <span className="mb-2 block font-bold">¿Qué tiene que hacer el equipo?</span>
-            <textarea
-              ref={orderRef}
-              className="input min-h-[140px]"
-              value={order}
-              onChange={(e) => setOrder(e.target.value)}
-              placeholder={
-                followUp
-                  ? "Escribe el seguimiento: qué sigue, qué corregir, qué agregar…"
-                  : "Escribe tu orden con tus palabras…"
-              }
-              rows={5}
-            />
-          </label>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              className={`btn ${listening ? "btn-danger" : ""}`}
-              onClick={toggleVoice}
-              aria-pressed={listening}
-            >
-              {listening ? "⏹ Detener dictado" : "🎙 Dictar por voz"}
-            </button>
-            <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
-              📎 Adjuntar
-            </button>
+          <select className="input" aria-label="Elegir conversación" value={activeConversation?.id ?? ""} onChange={(e) => { setConversationId(Number(e.target.value)); setSelectedId(null); setMemoryDraft(null); }}>
+            {conversations.map((c) => <option key={c.id} value={c.id}>{c.title} ({c.missionCount})</option>)}
+          </select>
+          <div className="flex gap-2">
+            <input className="input min-w-0 flex-1" value={newConversationTitle} onChange={(e) => setNewConversationTitle(e.target.value)} placeholder="Nombre del proyecto nuevo" maxLength={80} />
+            <button type="button" className="btn btn-primary shrink-0" disabled={createConversation.isPending || !newConversationTitle.trim()} onClick={() => createConversation.mutate(newConversationTitle.trim())}>＋ Nueva</button>
           </div>
-          <input
-            ref={fileRef}
-            type="file"
-            className="hidden"
-            accept="image/*,.txt,.md,.markdown,.json,.csv,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,text/*"
-            onChange={(e) => {
-              void onFileChosen(e.target.files?.[0]);
-              e.target.value = "";
-            }}
-          />
-          {!voiceSupported && !voiceNote && (
-            <p className="text-sm text-[var(--dim)]">
-              El dictado por voz depende del navegador; si no funciona, escribe con el teclado.
-            </p>
-          )}
-          {voiceNote && <p className="text-sm text-[var(--dim)]" role="status">{voiceNote}</p>}
-
-          {attachment && (
-            <div className="space-y-2 rounded-2xl border border-[var(--border)] bg-black/30 p-3">
-              {attachment.dataUrl && (
-                <img
-                  src={attachment.dataUrl}
-                  alt={`Vista previa de ${attachment.name}`}
-                  className="max-h-64 w-full rounded-xl object-contain"
-                />
-              )}
-              <p className="text-[15px] font-bold break-all">
-                📎 {attachment.name}{" "}
-                <span className="font-normal text-[var(--dim)]">({fmtSize(attachment.size)})</span>
-              </p>
-              {attachment.text && (
-                <p className="max-h-28 overflow-auto rounded-xl bg-black/40 p-2 font-mono text-xs whitespace-pre-wrap">
-                  {attachment.text.slice(0, 600)}
-                  {attachment.text.length > 600 ? "…" : ""}
-                </p>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setAttachment(null);
-                  setAttachNote("");
-                }}
-              >
-                Quitar adjunto
-              </button>
-            </div>
-          )}
-          {attachNote && <p className="text-sm text-amber-300" role="status">{attachNote}</p>}
-          {attachError && <p className="text-[15px] font-bold text-red-300" role="alert">{attachError}</p>}
-
-          <div>
-            <p className="mb-2 font-bold">Modo</p>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Modo de trabajo">
-              <button
-                type="button"
-                aria-pressed={mode === "equipe"}
-                className={`btn ${mode === "equipe" ? "btn-primary" : ""}`}
-                onClick={() => setMode("equipe")}
-              >
-                Equipo Real
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === "rapido"}
-                className={`btn ${mode === "rapido" ? "btn-primary" : ""}`}
-                onClick={() => setMode("rapido")}
-              >
-                Rápido
-              </button>
-            </div>
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              {mode === "equipe"
-                ? `Equipo Real: el Comandante llama a tus cuentas activadas (${enabledMembers.map((m) => m.name).join(", ") || "ninguna activada"}) y decide el rol de cada una según tu orden. Tarda más, pero cada IA responde de verdad.`
-                : "Rápido: el Comandante hace todos los papeles sin tocar tus cuentas y decide el rol de cada papel. Útil si una sesión está caída o en límite."}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] p-3">
-            <div>
-              <p className="font-bold">Modo debate</p>
-              <p className="text-sm text-[var(--dim)]">
-                Las IAs se critican entre sí antes de la síntesis final. Tarda más.
-              </p>
-            </div>
-            <Toggle on={debate} onChange={setDebate} label="Modo debate" />
-          </div>
-
-          {orderError && (
-            <p className="rounded-2xl border border-red-500/60 bg-red-500/10 p-3 font-bold text-red-200" role="alert">
-              {orderError}
-            </p>
-          )}
-          {anyActive && (
-            <p className="text-[15px] text-amber-300">
-              Hay una misión trabajando (#{data?.activeMissionId}). Espera a que termine o
-              cancélala abajo para mandar otra orden.
-            </p>
-          )}
-          <button
-            type="submit"
-            className="btn btn-primary min-h-[64px] w-full text-lg"
-            disabled={send.isPending || anyActive}
-          >
-            {send.isPending
-              ? "Enviando…"
-              : followUp
-                ? `Enviar seguimiento de la #${followUp.id}`
-                : "Enviar orden al equipo"}
-          </button>
-        </form>
-      </section>
-
+          <p className="text-sm text-[var(--dim)]">Cada conversación guarda su memoria y sus misiones sin mezclar proyectos.</p>
+        </section>
+      )}
+      {view === "chat" && (<>
       {/* -------------------------------------------------------------- misión */}
       <section id="mision" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Misión actual">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1827,6 +1720,8 @@ export function App() {
                   Seguimiento de la #{mission.parentId}
                 </span>
               ) : null}
+              <span className="chip border-zinc-500/50 text-zinc-200">{mission.responseLength ?? "normal"} · {mission.tone ?? "simple"}</span>
+              <button type="button" className="chip border-amber-500/60 text-amber-200" aria-pressed={Boolean(mission.favorite)} disabled={favorite.isPending} onClick={() => favorite.mutate({ missionId: mission.id, favorite: !mission.favorite })}>{mission.favorite ? "★ Favorita" : "☆ Favorito"}</button>
               <span className="chip border-zinc-500/50 text-zinc-200">
                 {fmtDate(mission.createdAt)} · {fmtDuration(elapsed)}
               </span>
@@ -1860,9 +1755,9 @@ export function App() {
             {steps.length > 0 && (
               <div>
                 <div className="mb-1 flex justify-between text-sm text-[var(--dim)]">
-                  <span>Avance del equipo</span>
+                  <span>{isActive ? `Progreso · ${steps.find((st) => st.status === "trabalhando" || st.status === "trabajando")?.role ?? "Verificando sesiones / esperando turno"}` : "Progreso"}</span>
                   <span>
-                    {resolved}/{steps.length} pasos · {progress}%
+                    {resolved}/{steps.length} pasos · {progress}% · {fmtDuration(elapsed)}
                   </span>
                 </div>
                 <div className="h-4 overflow-hidden rounded-full bg-zinc-800">
@@ -1939,6 +1834,8 @@ export function App() {
               <button type="button" className="btn" onClick={exportMissionPdf}>
                 ⬇ Exportar PDF
               </button>
+              <button type="button" className="btn" onClick={() => void shareMission()}>Compartir resumen</button>
+              <button type="button" className="btn" onClick={() => void shareMissionPdf()}>Compartir PDF</button>
               <button type="button" className="btn" onClick={() => duplicateMission(mission)}>
                 Duplicar orden
               </button>
@@ -1946,7 +1843,7 @@ export function App() {
                 Continuar (seguimiento)
               </button>
               {isActive && !confirmCancel && (
-                <button type="button" className="btn btn-danger" onClick={() => setConfirmCancel(true)}>
+                <button type="button" className="btn btn-danger min-h-[64px] text-lg" onClick={() => setConfirmCancel(true)}>
                   Cancelar misión
                 </button>
               )}
@@ -2064,6 +1961,219 @@ export function App() {
       </section>
 
 
+      {/* ------------------------------------------------------------- registro */}
+      <section id="registro" className="card mt-4 scroll-mt-4 space-y-3" aria-label="Registro en vivo">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xl font-extrabold">Registro en vivo</h2>
+          {isActive && (
+            <span className="chip border-amber-500/50 text-amber-300">
+              <span aria-hidden="true" className="pulse-dot h-2.5 w-2.5 rounded-full bg-amber-300" />
+              Actualizando solo
+            </span>
+          )}
+        </div>
+        <div
+          ref={feedRef}
+          className="max-h-80 space-y-2 overflow-y-auto rounded-2xl bg-black/30 p-3"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const stuck = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+            stickFeed.current = stuck;
+            setShowJump(!stuck);
+          }}
+        >
+          {events.length === 0 && (
+            <p className="text-sm text-[var(--dim)]">
+              Sin movimientos todavía. Cuando envíes una orden, aquí verás todo en vivo.
+            </p>
+          )}
+          {events.map((ev) => (
+            <p key={ev.id} className="log-in text-[15px] leading-relaxed">
+              <span className="font-mono text-xs text-[var(--dim)]">{fmtTime(ev.createdAt)}</span>{" "}
+              <strong style={{ color: memberColor(ev.member ?? "mestre") }}>
+                {memberName(ev.member, members)}:
+              </strong>{" "}
+              {ev.text}
+            </p>
+          ))}
+        </div>
+        {showJump && events.length > 0 && (
+          <button
+            type="button"
+            className="btn w-full"
+            onClick={() => {
+              stickFeed.current = true;
+              setShowJump(false);
+              const el = feedRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+            }}
+          >
+            Ir al final del registro
+          </button>
+        )}
+      </section>
+
+      {/* --------------------------------------------------------------- orden */}
+      <section id="orden" className="sticky bottom-2 z-20 mt-4 space-y-3 rounded-[28px] border border-[var(--border)] bg-[var(--surface)] p-3 shadow-2xl" aria-label="Nueva orden">
+
+        {followUp && (
+          <div className="rounded-2xl border border-[var(--accent)]/60 bg-[var(--accent)]/10 p-3">
+            <p className="text-[15px]">
+              <strong>Seguimiento de la misión #{followUp.id}:</strong>{" "}
+              <span className="text-[var(--dim)]">{followUp.orderText}</span>
+            </p>
+            <button type="button" className="btn btn-sm mt-2" onClick={() => setFollowUp(null)}>
+              Quitar seguimiento
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={submit} className="space-y-4">
+          <label className="block">
+            <span className="sr-only">¿Qué tiene que hacer el equipo?</span>
+            <textarea
+              ref={orderRef}
+              className="input min-h-[64px] rounded-[24px] text-lg"
+              value={order}
+              onChange={(e) => setOrder(e.target.value)}
+              placeholder={
+                followUp
+                  ? "Escribe el seguimiento: qué sigue, qué corregir, qué agregar…"
+                  : "Pregunta al equipo…"
+              }
+              rows={5}
+            />
+          </label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="btn text-lg" onClick={() => fileRef.current?.click()} aria-label="Adjuntar imagen o archivo">＋ Adjuntar</button>
+            <button type="button" className={`btn text-lg ${listening ? "btn-danger" : ""}`} onClick={toggleVoice} aria-pressed={listening} aria-label="Dictar por voz">{listening ? "⏹ Detener" : "🎙 Voz"}</button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block"><span className="mb-1 block text-sm font-bold">Largo</span>
+              <select className="input" value={responseLength} onChange={(e) => setResponseLength(e.target.value as ResponseLength)}>
+                <option value="corta">Corta</option><option value="normal">Normal</option><option value="detallada">Detallada</option>
+              </select></label>
+            <label className="block"><span className="mb-1 block text-sm font-bold">Tono</span>
+              <select className="input" value={tone} onChange={(e) => setTone(e.target.value as Tone)}>
+                <option value="simple">Simple</option><option value="tecnico">Técnico</option><option value="ventas">Ventas</option>
+              </select></label>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            className="hidden"
+            accept="image/*,.txt,.md,.markdown,.json,.csv,.log,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,text/*"
+            onChange={(e) => {
+              void onFileChosen(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          {!voiceSupported && !voiceNote && (
+            <p className="text-sm text-[var(--dim)]">
+              El dictado por voz depende del navegador; si no funciona, escribe con el teclado.
+            </p>
+          )}
+          {voiceNote && <p className="text-sm text-[var(--dim)]" role="status">{voiceNote}</p>}
+
+          {attachment && (
+            <div className="space-y-2 rounded-2xl border border-[var(--border)] bg-black/30 p-3">
+              {attachment.dataUrl && (
+                <img
+                  src={attachment.dataUrl}
+                  alt={`Vista previa de ${attachment.name}`}
+                  className="max-h-64 w-full rounded-xl object-contain"
+                />
+              )}
+              <p className="text-[15px] font-bold break-all">
+                📎 {attachment.name}{" "}
+                <span className="font-normal text-[var(--dim)]">({fmtSize(attachment.size)})</span>
+              </p>
+              {attachment.text && (
+                <p className="max-h-28 overflow-auto rounded-xl bg-black/40 p-2 font-mono text-xs whitespace-pre-wrap">
+                  {attachment.text.slice(0, 600)}
+                  {attachment.text.length > 600 ? "…" : ""}
+                </p>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setAttachment(null);
+                  setAttachNote("");
+                }}
+              >
+                Quitar adjunto
+              </button>
+            </div>
+          )}
+          {attachNote && <p className="text-sm text-amber-300" role="status">{attachNote}</p>}
+          {attachError && <p className="text-[15px] font-bold text-red-300" role="alert">{attachError}</p>}
+
+          <div>
+            <p className="mb-2 font-bold">Modo</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Modo de trabajo">
+              <button
+                type="button"
+                aria-pressed={mode === "equipe"}
+                className={`btn ${mode === "equipe" ? "btn-primary" : ""}`}
+                onClick={() => setMode("equipe")}
+              >
+                Equipo Real
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "rapido"}
+                className={`btn ${mode === "rapido" ? "btn-primary" : ""}`}
+                onClick={() => setMode("rapido")}
+              >
+                Rápido
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {mode === "equipe"
+                ? `Equipo Real: el Comandante llama a tus cuentas activadas (${enabledMembers.map((m) => m.name).join(", ") || "ninguna activada"}) y decide el rol de cada una según tu orden. Tarda más, pero cada IA responde de verdad.`
+                : "Rápido: el Comandante hace todos los papeles sin tocar tus cuentas y decide el rol de cada papel. Útil si una sesión está caída o en límite."}
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] p-3">
+            <div>
+              <p className="font-bold">Modo debate</p>
+              <p className="text-sm text-[var(--dim)]">
+                Las IAs se critican entre sí antes de la síntesis final. Tarda más.
+              </p>
+            </div>
+            <Toggle on={debate} onChange={setDebate} label="Modo debate" />
+          </div>
+
+          {orderError && (
+            <p className="rounded-2xl border border-red-500/60 bg-red-500/10 p-3 font-bold text-red-200" role="alert">
+              {orderError}
+            </p>
+          )}
+          {anyActive && (
+            <p className="text-[15px] text-amber-300">
+              Hay una misión trabajando (#{data?.activeMissionId}). Espera a que termine o
+              cancélala abajo para mandar otra orden.
+            </p>
+          )}
+          <button
+            type="submit"
+            className="btn btn-primary min-h-[64px] w-full text-lg"
+            disabled={send.isPending || anyActive}
+          >
+            {send.isPending
+              ? "Enviando…"
+              : followUp
+                ? `Enviar seguimiento de la #${followUp.id}`
+                : "Enviar ↑"}
+          </button>
+        </form>
+      </section>
+
+      </>)}
+      {view === "programadas" && (<>
       {/* ---------------------------------------------------------- programadas */}
       <section id="programadas" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Misiones programadas">
         <h2 className="text-xl font-extrabold">Misiones programadas</h2>
@@ -2122,6 +2232,10 @@ export function App() {
             <p className="text-sm text-[var(--dim)]">Las IAs se critican entre sí antes de la síntesis.</p>
           </div>
           <Toggle on={schedDebate} onChange={setSchedDebate} label="Debate en la programada" />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block"><span className="mb-1 block text-sm font-bold">Largo</span><select className="input" value={schedLength} onChange={(e) => setSchedLength(e.target.value as ResponseLength)}><option value="corta">Corta</option><option value="normal">Normal</option><option value="detallada">Detallada</option></select></label>
+          <label className="block"><span className="mb-1 block text-sm font-bold">Tono</span><select className="input" value={schedTone} onChange={(e) => setSchedTone(e.target.value as Tone)}><option value="simple">Simple</option><option value="tecnico">Técnico</option><option value="ventas">Ventas</option></select></label>
         </div>
         {schedError && (
           <p className="rounded-2xl border border-red-500/60 bg-red-500/10 p-3 font-bold text-red-200" role="alert">
@@ -2223,9 +2337,11 @@ export function App() {
         </div>
       </section>
 
+      </>)}
+      {view === "memoria" && (<>
       {/* --------------------------------------------------------------- memoria */}
       <section id="memoria" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Memoria del proyecto">
-        <h2 className="text-xl font-extrabold">Memoria del proyecto</h2>
+        <h2 className="text-xl font-extrabold">Memoria de esta conversación</h2>
         <p className="text-[15px] leading-relaxed text-[var(--dim)]">
           Contexto permanente que se incluye solo en cada misión, para no repetirlo en cada
           orden. Escríbelo una vez, edítalo cuando quieras o bórralo. Nunca guardes contraseñas
@@ -2235,7 +2351,7 @@ export function App() {
           <span className="mb-2 block font-bold">Lo que el equipo debe recordar siempre</span>
           <textarea
             className="input min-h-[130px]"
-            value={memoryDraft ?? settings?.projectMemory ?? ""}
+            value={memoryDraft ?? activeConversation?.memory ?? settings?.projectMemory ?? ""}
             onChange={(e) => setMemoryDraft(e.target.value)}
             placeholder="Ejemplo: Mi proyecto es…, trabajo desde Android, presupuesto $0, respuestas en español…"
             rows={5}
@@ -2248,7 +2364,8 @@ export function App() {
             className="btn btn-primary"
             disabled={saveSettings.isPending || memoryDraft == null}
             onClick={() => {
-              saveSettings.mutate({ projectMemory: (memoryDraft ?? "").trim() || null });
+              if (activeConversation) updateConversation.mutate({ conversationId: activeConversation.id, memory: (memoryDraft ?? "").trim() || null });
+              else saveSettings.mutate({ projectMemory: (memoryDraft ?? "").trim() || null });
               setMemoryDraft(null);
               setNotice("Memoria del proyecto guardada. Va incluida en cada misión nueva.");
             }}
@@ -2258,9 +2375,10 @@ export function App() {
           <button
             type="button"
             className="btn btn-danger"
-            disabled={saveSettings.isPending || !(settings?.projectMemory || memoryDraft)}
+            disabled={saveSettings.isPending || updateConversation.isPending || !(activeConversation?.memory || settings?.projectMemory || memoryDraft)}
             onClick={() => {
-              saveSettings.mutate({ projectMemory: null });
+              if (activeConversation) updateConversation.mutate({ conversationId: activeConversation.id, memory: null });
+              else saveSettings.mutate({ projectMemory: null });
               setMemoryDraft(null);
               setNotice("Memoria del proyecto borrada.");
             }}
@@ -2268,13 +2386,15 @@ export function App() {
             Borrar memoria
           </button>
         </div>
-        {settings?.projectMemory && memoryDraft == null && (
+        {(activeConversation?.memory || settings?.projectMemory) && memoryDraft == null && (
           <p className="text-sm text-emerald-300" role="status">
             ✅ Memoria activa: se incluye en cada misión nueva.
           </p>
         )}
       </section>
 
+      </>)}
+      {view === "equipo" && (<>
       {/* --------------------------------------------------------------- equipo */}
       <section id="equipo" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Equipo de IAs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2367,6 +2487,11 @@ export function App() {
                   </p>
                 </div>
 
+                {!member.enabled && (
+                  <button type="button" className="btn btn-primary w-full" disabled={loginRequesting === member.id} onClick={() => requestLogin.mutate(member.id)}>
+                    {loginRequesting === member.id ? "Conectando…" : `Conectar ${member.name}`}
+                  </button>
+                )}
                 {member.enabled && (
                   <>
                     <Semaforo member={member} />
@@ -2390,76 +2515,13 @@ export function App() {
                       )}
                     </div>
                     <p className="text-sm text-[var(--dim)]">
-                      «Conectar» pide abrir la pantalla oficial de inicio de sesión de {member.name}.
-                      Tu contraseña va solo ahí, nunca en este panel.
+                      «Conectar» te guía en la pantalla oficial de {member.name}. El semáforo se pone verde solo cuando la sesión queda verificada; tu contraseña va solo ahí, nunca en este panel.
                     </p>
-                    {member.sessionStatus !== "lista" && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost w-full"
-                        disabled={togglingId === member.id}
-                        onClick={() => markSessionReady(member)}
-                      >
-                        Ya entré en el sitio oficial, marcar sesión lista
-                      </button>
-                    )}
                   </>
                 )}
               </article>
             );
           })}
-      </section>
-
-      {/* ------------------------------------------------------------- registro */}
-      <section id="registro" className="card mt-4 scroll-mt-4 space-y-3" aria-label="Registro en vivo">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xl font-extrabold">Registro en vivo</h2>
-          {isActive && (
-            <span className="chip border-amber-500/50 text-amber-300">
-              <span aria-hidden="true" className="pulse-dot h-2.5 w-2.5 rounded-full bg-amber-300" />
-              Actualizando solo
-            </span>
-          )}
-        </div>
-        <div
-          ref={feedRef}
-          className="max-h-80 space-y-2 overflow-y-auto rounded-2xl bg-black/30 p-3"
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const stuck = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-            stickFeed.current = stuck;
-            setShowJump(!stuck);
-          }}
-        >
-          {events.length === 0 && (
-            <p className="text-sm text-[var(--dim)]">
-              Sin movimientos todavía. Cuando envíes una orden, aquí verás todo en vivo.
-            </p>
-          )}
-          {events.map((ev) => (
-            <p key={ev.id} className="log-in text-[15px] leading-relaxed">
-              <span className="font-mono text-xs text-[var(--dim)]">{fmtTime(ev.createdAt)}</span>{" "}
-              <strong style={{ color: memberColor(ev.member ?? "mestre") }}>
-                {memberName(ev.member, members)}:
-              </strong>{" "}
-              {ev.text}
-            </p>
-          ))}
-        </div>
-        {showJump && events.length > 0 && (
-          <button
-            type="button"
-            className="btn w-full"
-            onClick={() => {
-              stickFeed.current = true;
-              setShowJump(false);
-              const el = feedRef.current;
-              if (el) el.scrollTop = el.scrollHeight;
-            }}
-          >
-            Ir al final del registro
-          </button>
-        )}
       </section>
 
       {/* ------------------------------------------------------------- marcador */}
@@ -2504,6 +2566,8 @@ export function App() {
         </ol>
       </section>
 
+      </>)}
+      {view === "historial" && (<>
       {/* ------------------------------------------------------------ historial */}
       <section id="historial" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Historial de misiones">
         <h2 className="text-xl font-extrabold">
@@ -2523,6 +2587,7 @@ export function App() {
             placeholder="Palabra de la orden o número de misión…"
           />
         </label>
+        <button type="button" className={`btn w-full ${favoritesOnly ? "btn-primary" : ""}`} aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly((v) => !v)}>{favoritesOnly ? "★ Solo favoritos" : "☆ Ver solo favoritos"}</button>
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
             <span className="mb-2 block font-bold">Estado</span>
@@ -2559,7 +2624,7 @@ export function App() {
 
         {history.length === 0 && (
           <p className="text-[var(--dim)]">
-            {searchDebounced || statusFilter || memberFilter
+            {searchDebounced || statusFilter || memberFilter || favoritesOnly
               ? "Ninguna misión coincide con ese filtro."
               : "Todavía no hay misiones guardadas."}
           </p>
@@ -2592,6 +2657,7 @@ export function App() {
                   </span>
                 ) : null}
                 <span className="chip border-zinc-500/50 text-zinc-200">{fmtDate(m.createdAt)}</span>
+                <button type="button" className="chip border-amber-500/60 text-amber-200" aria-pressed={Boolean(m.favorite)} disabled={favorite.isPending} onClick={() => favorite.mutate({ missionId: m.id, favorite: !m.favorite })}>{m.favorite ? "★ Favorita" : "☆ Favorito"}</button>
               </div>
               <p className="line-clamp-3 text-[15px]">{m.orderText}</p>
               {m.attachmentName && (
@@ -2606,7 +2672,7 @@ export function App() {
                     setShowDetail(false);
                     setOpenStep(null);
                     stickFeed.current = true;
-                    scrollToId("mision");
+                    setView("chat");
                   }}
                 >
                   Ver
@@ -2657,6 +2723,24 @@ export function App() {
         )}
       </section>
 
+      </>)}
+      {view === "ajustes" && (
+        <section className="card mt-4 space-y-3" aria-label="Ajustes">
+          <h2 className="text-xl font-extrabold">Ajustes</h2>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="btn" onClick={toggleFullscreen}>{isFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}</button>
+            <button type="button" className="btn" aria-pressed={theme === "claro"} onClick={() => { const next = theme === "claro" ? "oscuro" : "claro"; setTheme(next); saveSettings.mutate({ theme: next }); }}>{theme === "claro" ? "🌙 Tema oscuro" : "☀️ Tema claro"}</button>
+            <button type="button" className="btn" disabled={ping.isPending} onClick={() => ping.mutate()}>{ping.isPending ? "Probando…" : "Probar conexión"}</button>
+            {notifSupported && Notification.permission === "default" ? (
+              <button type="button" className="btn" onClick={() => { void Notification.requestPermission().then((perm) => setNotice(perm === "granted" ? "Avisos activados." : "Avisos no activados.")); }}>Activar avisos</button>
+            ) : <span className="btn opacity-60">Avisos en el panel</span>}
+          </div>
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-[15px] leading-relaxed"><strong>Ética de cuentas:</strong> solo tus cuentas gratuitas, login por pantalla oficial, contraseñas nunca en el panel ni en el chat, respeta límites y no crees cuentas falsas.</div>
+          <p className="text-sm text-[var(--dim)]">Uso hoy del panel: {externalMembers.map((m) => `${m.name} ${m.usageToday ?? 0}`).join(" · ") || "sin IAs"} (conteo del panel, no límite oficial).</p>
+          {activeConversation && <button type="button" className="btn btn-danger w-full" disabled={deleteConversation.isPending} onClick={() => deleteConversation.mutate(activeConversation.id)}>Borrar conversación vacía actual</button>}
+        </section>
+      )}
+      {view === "ajustes" && (<>
       {/* ------------------------------------------------------------ tu nombre */}
       <section className="card mt-4 space-y-3" aria-label="Tu nombre">
         <h2 className="text-xl font-extrabold">Tu nombre</h2>
@@ -2684,6 +2768,7 @@ export function App() {
         </button>
       </section>
 
+      </>)}
       <footer className="pt-5 pb-2 text-center text-sm text-[var(--dim)]">
         Panel Equipo de IAs{data?.version ? ` v${data.version}` : ""} · Equipo Real usa tus
         cuentas gratuitas; Rápido no las toca.
@@ -2774,7 +2859,7 @@ export function App() {
                 className="btn w-full"
                 onClick={() => {
                   setSendWarning(null);
-                  scrollToId("equipo");
+                  setView("equipo");
                   setNotice(
                     "Conecta las cuentas que faltan con el botón «Conectar» de cada IA y luego envía la orden. Tu texto quedó guardado arriba.",
                   );

@@ -1,5 +1,5 @@
 {
-  "description": "Panel organizado por secciones claras para comandar un equipo de IAs (comandante Muse decide los roles; ChatGPT, Gemini y DeepSeek activas; Claude, Copilot, Perplexity, Grok, Qwen y Meta AI opcionales apagadas) con orden, resultado, semáforo de sesiones, memoria del proyecto, misiones programadas, verificación de fuentes, debate, resumen y detalle, exportar Markdown y PDF, tema claro/oscuro, contador de uso, historial y aviso al terminar.",
+  "description": "Panel tipo chat con iconos y chat grande para comandar IAs: ChatGPT, Gemini y DeepSeek activas, opcionales apagadas, conectar guiado con semáforo verificado, conversaciones por proyecto, memoria propia, programadas, favoritos, largo y tono, progreso claro, compartir resumen/PDF, debate, verificación de fuentes y tema claro/oscuro.",
   "entry": "client/dist/index.html",
   "name": "Panel Equipo de IAs",
   "platformVersion": 33,

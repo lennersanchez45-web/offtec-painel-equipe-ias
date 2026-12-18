@@ -78,9 +78,17 @@ Reglas:
 - Verificación de fuentes antes de la síntesis: confirmado, dudoso
   y no comprobado, sin inventar fuentes ni enlaces.
 - Exportar el resultado en Markdown y en PDF, tema claro y oscuro
-  que recuerda mi elección, e interfaz organizada en secciones
-  claras para el teléfono: orden, resultado, equipo, programadas,
-  memoria e historial, con botones grandes.
+  que recuerda mi elección, e interfaz normal tipo chat para el
+  teléfono: encabezado «Muse esperando», menú con iconos en
+  círculos de colores (Chat, Equipo, Programadas, Memoria,
+  Historial y Ajustes), chat grande visible y caja de orden en
+  píldora con +, micrófono y enviar. Sin etapas numeradas.
+- Ronda 3: botón Conectar guiado por IA con semáforo verde solo
+  verificado, conversaciones separadas por proyecto con memoria y
+  misiones propias y botón Nueva conversación, compartir resumen o
+  PDF por WhatsApp u otra app, favoritos con estrella y filtro,
+  largo corta/normal/detallada y tono simple/técnico/ventas por
+  misión, y progreso claro con pasos, tiempo y cancelar grande.
 - Sin plantillas: no agregués plantillas de órdenes ni mensajes
   prehechos. Cada orden la escribo yo con mis palabras.
 - Cuidá las cuotas gratuitas: preguntas cortas, resúmenes, sin
