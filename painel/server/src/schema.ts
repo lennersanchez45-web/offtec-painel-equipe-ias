@@ -9,6 +9,16 @@ export const missions = sqliteTable("missions", {
     enum: ["aguardando", "executando", "concluida", "erro", "cancelada"],
   }).notNull(),
   finalResult: text("final_result"),
+  /** Resumen de máximo 5 líneas; el detalle completo va en finalResult. */
+  summary: text("summary"),
+  /** 1 si la misión incluye pasos de debate cruzado entre miembros. */
+  debate: integer("debate").notNull().default(0),
+  attachmentName: text("attachment_name"),
+  attachmentType: text("attachment_type"),
+  /** dataUrl del adjunto (imagen/archivo) guardado en el panel. */
+  attachmentData: text("attachment_data"),
+  /** Texto extraído del adjunto, cuando el cliente pudo leerlo. */
+  attachmentText: text("attachment_text"),
   error: text("error"),
   taskId: text("task_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
@@ -19,9 +29,12 @@ export const missions = sqliteTable("missions", {
 export const steps = sqliteTable("steps", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   missionId: integer("mission_id").notNull(),
-  member: text("member", {
-    enum: ["mestre", "chatgpt", "gemini", "deepseek"],
-  }).notNull(),
+  /**
+   * Id del miembro en texto libre (mestre, chatgpt, gemini, deepseek,
+   * claude, copilot, perplexity, grok, qwen, metaai): el equipo es
+   * configurable y puede crecer sin migración nueva.
+   */
+  member: text("member").notNull(),
   role: text("role").notNull(),
   taskText: text("task_text"),
   status: text("status", {
@@ -36,21 +49,29 @@ export const steps = sqliteTable("steps", {
 export const events = sqliteTable("events", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   missionId: integer("mission_id"),
-  member: text("member", {
-    enum: ["mestre", "chatgpt", "gemini", "deepseek"],
-  }),
+  /** Id del miembro en texto libre, igual que en steps. */
+  member: text("member"),
   kind: text("kind").notNull(),
   text: text("text").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-/** Single-row panel settings (id = 1): owner name + user-confirmed account logins. */
+/**
+ * Single-row panel settings (id = 1): owner name, user-confirmed account
+ * logins for the three default members, and the configurable team
+ * (enabled members + honest session semaphore) as JSON in members_json.
+ */
 export const settings = sqliteTable("settings", {
   id: integer("id").primaryKey(),
   ownerName: text("owner_name"),
   chatgptReady: integer("chatgpt_ready").notNull().default(0),
   geminiReady: integer("gemini_ready").notNull().default(0),
   deepseekReady: integer("deepseek_ready").notNull().default(0),
+  /**
+   * JSON: { [memberId]: { enabled, sessionStatus, sessionNote,
+   * lastCheckedAt } }. sessionStatus: desconocida | lista | limite | caida.
+   */
+  membersJson: text("members_json"),
   onboardedAt: integer("onboarded_at", { mode: "timestamp_ms" }),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });

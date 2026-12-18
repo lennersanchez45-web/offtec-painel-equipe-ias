@@ -1,7 +1,7 @@
 {
-  "description": "Painel para comandar uma equipe de IAs (Mestre, ChatGPT, Gemini, DeepSeek) com chat de ordens, placar, cards de status ao vivo e logs, onde o usuário manda a ordem e acompanha a execução.",
+  "description": "Panel para comandar un equipo de IAs (comandante Muse, ChatGPT, Gemini y DeepSeek activas; Claude, Copilot, Perplexity, Grok, Qwen y Meta AI opcionales apagadas) con chat de órdenes, semáforo de sesiones, tarjetas de estado en vivo, registro, marcador, debate, resumen y detalle, contador de uso del panel, historial y aviso al terminar.",
   "entry": "client/dist/index.html",
-  "name": "Painel Equipe IAs Executor",
+  "name": "Panel Equipo de IAs",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "painel-equipe-ias-executor"
