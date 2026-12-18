@@ -164,3 +164,30 @@
 @media (prefers-reduced-motion: reduce) {
   .pulse-dot, .card-working, .log-in { animation: none; }
 }
+
+/* Tema claro: interruptor en el encabezado, elección recordada. */
+html[data-theme="claro"] {
+  color-scheme: light;
+  --bg: #f6f1e7;
+  --surface: #fffdf8;
+  --surface2: #f1e9da;
+  --text: #1c1913;
+  --dim: #5f594c;
+  --border: #ddd2bd;
+  --accent: #e85d00;
+  --on-accent: #fff7ed;
+}
+html[data-theme="claro"] .input { background: #fffdf8; }
+html[data-theme="claro"] [class*="bg-black"] { background-color: #f1e9da !important; }
+html[data-theme="claro"] [class*="bg-zinc-800"] { background-color: #e3d9c4 !important; }
+html[data-theme="claro"] [class*="bg-white/10"] { background-color: #e9dfca !important; }
+html[data-theme="claro"] .text-zinc-100,
+html[data-theme="claro"] .text-zinc-200,
+html[data-theme="claro"] .text-zinc-300 { color: #3d382c !important; }
+html[data-theme="claro"] .text-orange-200 { color: #9a3d00 !important; }
+html[data-theme="claro"] .text-emerald-300 { color: #047857 !important; }
+html[data-theme="claro"] .text-amber-300 { color: #92400e !important; }
+html[data-theme="claro"] .text-red-200,
+html[data-theme="claro"] .text-red-300 { color: #b91c1c !important; }
+html[data-theme="claro"] .text-violet-200 { color: #6d28d9 !important; }
+html[data-theme="claro"] .btn-danger { background: #fee2e2; border-color: #fca5a5; color: #991b1b; }

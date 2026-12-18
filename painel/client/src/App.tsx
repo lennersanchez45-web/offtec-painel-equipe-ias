@@ -96,6 +96,23 @@ interface PanelEvent {
 interface Settings {
   ownerName?: string | null;
   onboarded?: boolean;
+  projectMemory?: string | null;
+  theme?: "oscuro" | "claro";
+  scheduleDailyLimit?: number;
+}
+
+interface Schedule {
+  id: number;
+  orderText: string;
+  mode: Mode | string;
+  debate?: boolean;
+  frequency: "una_vez" | "diaria" | string;
+  nextRunAt: string;
+  lastRunAt?: string | null;
+  lastMissionId?: number | null;
+  lastNote?: string | null;
+  enabled: boolean;
+  createdAt: string;
 }
 
 interface ScoreRow {
@@ -115,6 +132,8 @@ interface PanelState {
   members?: MemberInfo[];
   scoreboard?: ScoreRow[];
   settings: Settings;
+  schedules?: Schedule[];
+  scheduledToday?: number;
   version: string;
   activeMissionId: number | null;
 }
@@ -146,7 +165,20 @@ interface Rpc {
     ownerName?: string;
     onboarded?: boolean;
     memberUpdates?: MemberUpdate[];
+    projectMemory?: string | null;
+    theme?: "oscuro" | "claro";
+    scheduleDailyLimit?: number;
   }): Promise<unknown>;
+  createSchedule(args: {
+    text: string;
+    mode: Mode;
+    debate: boolean;
+    frequency: "una_vez" | "diaria";
+    runAt: string;
+  }): Promise<{ ok: boolean; message: string }>;
+  updateSchedule(args: { scheduleId: number; enabled: boolean }): Promise<{ ok: boolean; message: string }>;
+  deleteSchedule(args: { scheduleId: number }): Promise<{ ok: boolean }>;
+  runDueSchedules(args: Record<string, never>): Promise<{ launched: number; message: string }>;
   sendOrder(args: {
     text: string;
     mode: Mode;
@@ -632,6 +664,102 @@ function speechCtor(): (new () => SpeechRec) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+/* ---------------------------------------------------------------------- PDF */
+
+/** PDF simple generado en el teléfono, sin librerías: texto envuelto y paginado. */
+function downloadPdf(filename: string, title: string, body: string) {
+  const clean = (t: string) =>
+    t
+      .replace(/[“”]/g, '"')
+      .replace(/[‘’]/g, "'")
+      .replace(/[–—]/g, "-")
+      .replace(/…/g, "...")
+      .replace(/[✅⚠️❓🔁📎🎙⏹⬇🏆🔎]/g, "")
+      .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "?");
+  const wrap = (line: string, max = 92): string[] => {
+    const out: string[] = [];
+    let rest = clean(line).replace(/\t/g, "  ");
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf(" ", max);
+      if (cut < 30) cut = max;
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut).trimStart();
+    }
+    out.push(rest);
+    return out;
+  };
+  const lines: { text: string; size: number; bold: boolean }[] = [
+    ...wrap(title, 60).map((text) => ({ text, size: 16, bold: true })),
+    { text: "", size: 11, bold: false },
+  ];
+  for (const raw of body.split("\n")) {
+    const heading = raw.match(/^#{1,3}\s+(.*)$/);
+    if (heading) {
+      lines.push({ text: "", size: 11, bold: false });
+      for (const text of wrap(heading[1] ?? "", 70)) lines.push({ text, size: 13, bold: true });
+    } else {
+      for (const text of wrap(raw.replace(/\*\*/g, ""))) lines.push({ text, size: 11, bold: false });
+    }
+  }
+  const perPage = 46;
+  const pages: (typeof lines)[] = [];
+  for (let i = 0; i < lines.length; i += perPage) pages.push(lines.slice(i, i + perPage));
+  if (!pages.length) pages.push([]);
+  const esc = (t: string) => t.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  const objects: string[] = [];
+  const pageIds: number[] = [];
+  // 1 catálogo, 2 páginas, 3/4 fuentes; luego página+contenido por hoja.
+  let nextId = 5;
+  const contents: string[] = [];
+  for (const page of pages) {
+    const stream: string[] = ["BT", "50 790 Td"];
+    let first = true;
+    for (const line of page) {
+      if (!first) stream.push(`0 ${-(line.size + 5)} Td`);
+      first = false;
+      stream.push(`/${line.bold ? "F2" : "F1"} ${line.size} Tf`);
+      if (line.text) stream.push(`(${esc(line.text)}) Tj`);
+    }
+    stream.push("ET");
+    contents.push(stream.join("\n"));
+    pageIds.push(nextId);
+    nextId += 2;
+  }
+  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+  objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+  objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+  objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
+  pageIds.forEach((id, idx) => {
+    objects[id] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${id + 1} 0 R >>`;
+    const stream = contents[idx] ?? "";
+    objects[id + 1] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  });
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (let id = 1; id < objects.length; id += 1) {
+    if (!objects[id]) continue;
+    offsets[id] = pdf.length;
+    pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+  }
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  for (let id = 1; id < objects.length; id += 1) {
+    pdf += `${String(offsets[id] ?? 0).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  const bytes = new Uint8Array(pdf.length);
+  for (let i = 0; i < pdf.length; i += 1) bytes[i] = pdf.charCodeAt(i) & 0xff;
+  const blob = new Blob([bytes], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 /* ---------------------------------------------------------------------- App */
 
 interface SendWarning {
@@ -669,6 +797,26 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [theme, setTheme] = useState<"oscuro" | "claro">(() => {
+    try {
+      return localStorage.getItem("panel-tema") === "claro" ? "claro" : "oscuro";
+    } catch {
+      return "oscuro";
+    }
+  });
+  const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
+  const [schedText, setSchedText] = useState("");
+  const [schedMode, setSchedMode] = useState<Mode>("equipe");
+  const [schedDebate, setSchedDebate] = useState(false);
+  const [schedFreq, setSchedFreq] = useState<"una_vez" | "diaria">("diaria");
+  const [schedWhen, setSchedWhen] = useState(() => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    d.setHours(7, 0, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [schedError, setSchedError] = useState("");
+  const [confirmDeleteSchedule, setConfirmDeleteSchedule] = useState<number | null>(null);
   const [showJump, setShowJump] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
   const orderRef = useRef<HTMLTextAreaElement>(null);
@@ -708,9 +856,26 @@ export function App() {
     },
   });
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("panel-tema", theme);
+    } catch {
+      /* sin almacenamiento local en este navegador */
+    }
+  }, [theme]);
+
   const data = state.data;
   const mission = data?.mission ?? null;
   const settings = data?.settings;
+  const schedules = data?.schedules ?? [];
+  const themeSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!themeSyncedRef.current && settings?.theme) {
+      themeSyncedRef.current = true;
+      setTheme(settings.theme);
+    }
+  }, [settings?.theme]);
   const ownerName = settings?.ownerName?.trim() || null;
   const steps = useMemo(() => data?.steps ?? [], [data]);
   const events = useMemo(() => data?.events ?? [], [data]);
@@ -932,6 +1097,9 @@ export function App() {
       ownerName?: string;
       onboarded?: boolean;
       memberUpdates?: MemberUpdate[];
+      projectMemory?: string | null;
+      theme?: "oscuro" | "claro";
+      scheduleDailyLimit?: number;
     }) => rpc.updateSettings(patch),
     onSuccess: () => invalidate(),
     onError: (e) =>
@@ -940,6 +1108,55 @@ export function App() {
       setTogglingId(null);
       invalidate();
     },
+  });
+
+  const createSchedule = useMutation({
+    mutationFn: () =>
+      rpc.createSchedule({
+        text: schedText.trim(),
+        mode: schedMode,
+        debate: schedDebate,
+        frequency: schedFreq,
+        runAt: new Date(schedWhen).toISOString(),
+      }),
+    onSuccess: (r) => {
+      setSchedText("");
+      setSchedError("");
+      setNotice(r.message);
+      invalidate();
+    },
+    onError: (e) =>
+      setSchedError(e instanceof Error ? e.message : "No se pudo guardar la programación."),
+    onSettled: invalidate,
+  });
+  const toggleSchedule = useMutation({
+    mutationFn: (args: { scheduleId: number; enabled: boolean }) =>
+      rpc.updateSchedule(args),
+    onSuccess: (r) => {
+      setNotice(r.message);
+      invalidate();
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo cambiar la programación."),
+    onSettled: invalidate,
+  });
+  const deleteSchedule = useMutation({
+    mutationFn: (scheduleId: number) => rpc.deleteSchedule({ scheduleId }),
+    onSuccess: () => {
+      setConfirmDeleteSchedule(null);
+      setNotice("Programación borrada.");
+      invalidate();
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudo borrar la programación."),
+    onSettled: invalidate,
+  });
+  const runDue = useMutation({
+    mutationFn: () => rpc.runDueSchedules({}),
+    onSuccess: (r) => {
+      setNotice(r.message);
+      invalidate();
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "No se pudieron revisar las programadas."),
+    onSettled: invalidate,
   });
 
   function toggleMember(member: MemberInfo, enabled: boolean) {
@@ -1134,6 +1351,32 @@ export function App() {
     setNotice("Archivo Markdown exportado. Búscalo en Descargas.");
   }
 
+  function exportMissionPdf() {
+    if (!mission) return;
+    const resumenPdf = summaryLines(mission);
+    const body = [
+      `Modo: ${mission.mode === "equipe" ? "Equipo Real" : "Rápido"}`,
+      `Estado: ${MISSION_STATUS[mission.status] ?? mission.status}`,
+      `Fecha: ${new Date(mission.createdAt).toLocaleString("es-NI")}`,
+      "",
+      "## Orden",
+      mission.orderText,
+      ...(resumenPdf.length ? ["", "## Resumen", ...resumenPdf] : []),
+      ...(mission.finalResult ? ["", "## Resultado completo", mission.finalResult] : []),
+      ...(mission.error ? ["", "## Error", mission.error] : []),
+      "",
+      "## Pasos del equipo",
+      ...steps.flatMap((step) => [
+        "",
+        `### ${memberName(step.member, members)} - ${step.role} (${STEP_STATUS[step.status] ?? step.status})`,
+        ...(step.taskText ? [`Tarea: ${step.taskText}`] : []),
+        ...(step.result ? [step.result] : []),
+      ]),
+    ].join("\n");
+    downloadPdf(`mision-${mission.id}-panel-equipo-ias.pdf`, `Misión #${mission.id} - Panel Equipo de IAs`, body);
+    setNotice("PDF generado. Búscalo en Descargas para compartirlo.");
+  }
+
   function toggleFullscreen() {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -1273,13 +1516,25 @@ export function App() {
           </div>
           <Avatar id="mestre" name="Comandante" size={52} />
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" className="btn" onClick={toggleFullscreen}>
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" className="btn px-2 text-[15px]" onClick={toggleFullscreen}>
             {isFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn px-2 text-[15px]"
+            aria-pressed={theme === "claro"}
+            onClick={() => {
+              const next = theme === "claro" ? "oscuro" : "claro";
+              setTheme(next);
+              saveSettings.mutate({ theme: next });
+            }}
+          >
+            {theme === "claro" ? "🌙 Tema oscuro" : "☀️ Tema claro"}
+          </button>
+          <button
+            type="button"
+            className="btn px-2 text-[15px]"
             disabled={ping.isPending}
             onClick={() => ping.mutate()}
           >
@@ -1309,6 +1564,21 @@ export function App() {
           </button>
         )}
       </header>
+
+      <nav className="mt-4 grid grid-cols-3 gap-2" aria-label="Secciones del panel">
+        {[
+          ["orden", "1. Tu orden"],
+          ["mision", "2. Resultado"],
+          ["equipo", "3. Equipo"],
+          ["programadas", "4. Programadas"],
+          ["memoria", "5. Memoria"],
+          ["historial", "6. Historial"],
+        ].map(([id, label]) => (
+          <button key={id} type="button" className="btn btn-sm px-2" onClick={() => scrollToId(id ?? "")}>
+            {label}
+          </button>
+        ))}
+      </nav>
 
       {finishedBanner && (
         <div className="mt-4 rounded-2xl border border-emerald-500/60 bg-emerald-500/15 p-4" role="alert">
@@ -1480,8 +1750,8 @@ export function App() {
             </div>
             <p className="mt-2 text-sm text-[var(--dim)]">
               {mode === "equipe"
-                ? `Equipo Real: el Comandante llama a tus cuentas activadas (${enabledMembers.map((m) => m.name).join(", ") || "ninguna activada"}). Tarda más, pero cada IA responde de verdad.`
-                : "Rápido: el Comandante hace todos los papeles sin tocar tus cuentas. Útil si una sesión está caída o en límite."}
+                ? `Equipo Real: el Comandante llama a tus cuentas activadas (${enabledMembers.map((m) => m.name).join(", ") || "ninguna activada"}) y decide el rol de cada una según tu orden. Tarda más, pero cada IA responde de verdad.`
+                : "Rápido: el Comandante hace todos los papeles sin tocar tus cuentas y decide el rol de cada papel. Útil si una sesión está caída o en límite."}
             </p>
           </div>
 
@@ -1666,6 +1936,9 @@ export function App() {
               <button type="button" className="btn" onClick={exportMission}>
                 ⬇ Exportar Markdown
               </button>
+              <button type="button" className="btn" onClick={exportMissionPdf}>
+                ⬇ Exportar PDF
+              </button>
               <button type="button" className="btn" onClick={() => duplicateMission(mission)}>
                 Duplicar orden
               </button>
@@ -1790,6 +2063,218 @@ export function App() {
         )}
       </section>
 
+
+      {/* ---------------------------------------------------------- programadas */}
+      <section id="programadas" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Misiones programadas">
+        <h2 className="text-xl font-extrabold">Misiones programadas</h2>
+        <p className="text-[15px] leading-relaxed text-[var(--dim)]">
+          Deja una orden para una hora o para cada día. Corre en la primera revisión del panel
+          después de su hora, si no hay otra misión trabajando. Hoy van{" "}
+          <strong className="text-[var(--text)]">{data?.scheduledToday ?? 0}</strong> de{" "}
+          <strong className="text-[var(--text)]">{settings?.scheduleDailyLimit ?? 3}</strong>{" "}
+          programadas (tope diario para cuidar tus mensajes gratis).
+        </p>
+
+        <label className="block">
+          <span className="mb-2 block font-bold">Orden programada</span>
+          <textarea
+            className="input min-h-[110px]"
+            value={schedText}
+            onChange={(e) => setSchedText(e.target.value)}
+            placeholder="Escribe la orden que se repetirá…"
+            rows={4}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-2 block font-bold">Fecha y hora</span>
+          <input
+            className="input"
+            type="datetime-local"
+            value={schedWhen}
+            onChange={(e) => setSchedWhen(e.target.value)}
+          />
+        </label>
+        <div>
+          <p className="mb-2 font-bold">¿Cada cuánto?</p>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Frecuencia">
+            <button type="button" aria-pressed={schedFreq === "una_vez"} className={`btn ${schedFreq === "una_vez" ? "btn-primary" : ""}`} onClick={() => setSchedFreq("una_vez")}>
+              Una vez
+            </button>
+            <button type="button" aria-pressed={schedFreq === "diaria"} className={`btn ${schedFreq === "diaria" ? "btn-primary" : ""}`} onClick={() => setSchedFreq("diaria")}>
+              Cada día
+            </button>
+          </div>
+        </div>
+        <div>
+          <p className="mb-2 font-bold">Modo</p>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Modo de la programada">
+            <button type="button" aria-pressed={schedMode === "equipe"} className={`btn ${schedMode === "equipe" ? "btn-primary" : ""}`} onClick={() => setSchedMode("equipe")}>
+              Equipo Real
+            </button>
+            <button type="button" aria-pressed={schedMode === "rapido"} className={`btn ${schedMode === "rapido" ? "btn-primary" : ""}`} onClick={() => setSchedMode("rapido")}>
+              Rápido
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] p-3">
+          <div>
+            <p className="font-bold">Modo debate</p>
+            <p className="text-sm text-[var(--dim)]">Las IAs se critican entre sí antes de la síntesis.</p>
+          </div>
+          <Toggle on={schedDebate} onChange={setSchedDebate} label="Debate en la programada" />
+        </div>
+        {schedError && (
+          <p className="rounded-2xl border border-red-500/60 bg-red-500/10 p-3 font-bold text-red-200" role="alert">
+            {schedError}
+          </p>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary min-h-[64px] w-full text-lg"
+          disabled={createSchedule.isPending}
+          onClick={() => {
+            if (!schedText.trim()) {
+              setSchedError("Escribe primero la orden programada.");
+              return;
+            }
+            if (!schedWhen || Number.isNaN(new Date(schedWhen).getTime())) {
+              setSchedError("Elige una fecha y hora válida.");
+              return;
+            }
+            setSchedError("");
+            createSchedule.mutate();
+          }}
+        >
+          {createSchedule.isPending ? "Guardando…" : "Guardar programación"}
+        </button>
+
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] p-3">
+          <div>
+            <p className="font-bold">Tope diario de programadas</p>
+            <p className="text-sm text-[var(--dim)]">Máximo de misiones programadas que corren por día.</p>
+          </div>
+          <select
+            className="input w-24 shrink-0 text-center"
+            aria-label="Tope diario de programadas"
+            value={settings?.scheduleDailyLimit ?? 3}
+            onChange={(e) => saveSettings.mutate({ scheduleDailyLimit: Number(e.target.value) })}
+          >
+            {[1, 2, 3, 5, 10].map((n) => (
+              <option key={n} value={n}>{n} / día</option>
+            ))}
+          </select>
+        </div>
+
+        <button type="button" className="btn w-full" disabled={runDue.isPending} onClick={() => runDue.mutate()}>
+          {runDue.isPending ? "Revisando…" : "Revisar programadas ahora"}
+        </button>
+
+        {schedules.length === 0 && (
+          <p className="text-[var(--dim)]">Todavía no hay misiones programadas.</p>
+        )}
+        <div className="space-y-3">
+          {schedules.map((sc) => (
+            <article key={sc.id} className={`space-y-2 rounded-2xl border border-[var(--border)] bg-black/20 p-3 ${sc.enabled ? "" : "opacity-70"}`}>
+              <div className="flex flex-wrap gap-2">
+                <span className="chip border-zinc-500/50 text-zinc-100">#{sc.id}</span>
+                <span className="chip border-zinc-500/50 text-zinc-200">
+                  {sc.frequency === "diaria" ? "Cada día" : "Una vez"}
+                </span>
+                <span className="chip border-zinc-500/50 text-zinc-200">
+                  {sc.mode === "equipe" ? "Equipo Real" : "Rápido"}
+                </span>
+                {sc.debate ? <span className="chip border-violet-500/60 text-violet-200">Debate</span> : null}
+                <span className={`chip ${sc.enabled ? "border-emerald-500/50 text-emerald-300" : "border-zinc-500/50 text-zinc-300"}`}>
+                  {sc.enabled ? "Activa" : "Pausada"}
+                </span>
+              </div>
+              <p className="line-clamp-3 text-[15px]">{sc.orderText}</p>
+              <p className="text-sm text-[var(--dim)]">
+                Próxima: {fmtDate(sc.nextRunAt)}
+                {sc.lastMissionId ? ` · última misión #${sc.lastMissionId}` : ""}
+              </p>
+              {sc.lastNote && <p className="text-sm text-[var(--dim)]">{sc.lastNote}</p>}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={toggleSchedule.isPending}
+                  onClick={() => toggleSchedule.mutate({ scheduleId: sc.id, enabled: !sc.enabled })}
+                >
+                  {sc.enabled ? "Pausar" : "Activar"}
+                </button>
+                {confirmDeleteSchedule === sc.id ? (
+                  <button type="button" className="btn btn-sm btn-danger" disabled={deleteSchedule.isPending} onClick={() => deleteSchedule.mutate(sc.id)}>
+                    {deleteSchedule.isPending ? "Borrando…" : "Sí, borrar"}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-sm btn-danger" onClick={() => setConfirmDeleteSchedule(sc.id)}>
+                    Borrar
+                  </button>
+                )}
+              </div>
+              {confirmDeleteSchedule === sc.id && (
+                <button type="button" className="btn btn-sm btn-ghost w-full" onClick={() => setConfirmDeleteSchedule(null)}>
+                  No borrar, mantener
+                </button>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {/* --------------------------------------------------------------- memoria */}
+      <section id="memoria" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Memoria del proyecto">
+        <h2 className="text-xl font-extrabold">Memoria del proyecto</h2>
+        <p className="text-[15px] leading-relaxed text-[var(--dim)]">
+          Contexto permanente que se incluye solo en cada misión, para no repetirlo en cada
+          orden. Escríbelo una vez, edítalo cuando quieras o bórralo. Nunca guardes contraseñas
+          aquí.
+        </p>
+        <label className="block">
+          <span className="mb-2 block font-bold">Lo que el equipo debe recordar siempre</span>
+          <textarea
+            className="input min-h-[130px]"
+            value={memoryDraft ?? settings?.projectMemory ?? ""}
+            onChange={(e) => setMemoryDraft(e.target.value)}
+            placeholder="Ejemplo: Mi proyecto es…, trabajo desde Android, presupuesto $0, respuestas en español…"
+            rows={5}
+            maxLength={4000}
+          />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saveSettings.isPending || memoryDraft == null}
+            onClick={() => {
+              saveSettings.mutate({ projectMemory: (memoryDraft ?? "").trim() || null });
+              setMemoryDraft(null);
+              setNotice("Memoria del proyecto guardada. Va incluida en cada misión nueva.");
+            }}
+          >
+            Guardar memoria
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={saveSettings.isPending || !(settings?.projectMemory || memoryDraft)}
+            onClick={() => {
+              saveSettings.mutate({ projectMemory: null });
+              setMemoryDraft(null);
+              setNotice("Memoria del proyecto borrada.");
+            }}
+          >
+            Borrar memoria
+          </button>
+        </div>
+        {settings?.projectMemory && memoryDraft == null && (
+          <p className="text-sm text-emerald-300" role="status">
+            ✅ Memoria activa: se incluye en cada misión nueva.
+          </p>
+        )}
+      </section>
+
       {/* --------------------------------------------------------------- equipo */}
       <section id="equipo" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Equipo de IAs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1804,6 +2289,10 @@ export function App() {
           </button>
         </div>
 
+        <p className="text-[15px] leading-relaxed text-[var(--dim)]">
+          En cada misión, <strong className="text-[var(--text)]">Muse decide el rol de cada IA</strong>{" "}
+          según tu orden y su fortaleza. Tú solo activas o apagas cuentas.
+        </p>
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-[15px] leading-relaxed">
           <strong>Ética de cuentas:</strong> usa solo tus cuentas gratuitas y entra únicamente por
           la pantalla oficial de cada sitio. Nunca escribas tu contraseña en este panel ni en el
@@ -1922,7 +2411,7 @@ export function App() {
       </section>
 
       {/* ------------------------------------------------------------- registro */}
-      <section className="card mt-4 space-y-3" aria-label="Registro en vivo">
+      <section id="registro" className="card mt-4 scroll-mt-4 space-y-3" aria-label="Registro en vivo">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xl font-extrabold">Registro en vivo</h2>
           {isActive && (
@@ -2016,7 +2505,7 @@ export function App() {
       </section>
 
       {/* ------------------------------------------------------------ historial */}
-      <section className="card mt-4 space-y-4" aria-label="Historial de misiones">
+      <section id="historial" className="card mt-4 scroll-mt-4 space-y-4" aria-label="Historial de misiones">
         <h2 className="text-xl font-extrabold">
           Historial{" "}
           <span className="text-base font-normal text-[var(--dim)]">

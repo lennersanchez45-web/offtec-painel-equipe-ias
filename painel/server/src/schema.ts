@@ -19,6 +19,8 @@ export const missions = sqliteTable("missions", {
   attachmentData: text("attachment_data"),
   /** Texto extraído del adjunto, cuando el cliente pudo leerlo. */
   attachmentText: text("attachment_text"),
+  /** Programación que lanzó esta misión, si vino de una programada. */
+  scheduledId: integer("scheduled_id"),
   error: text("error"),
   taskId: text("task_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
@@ -72,6 +74,28 @@ export const settings = sqliteTable("settings", {
    * lastCheckedAt } }. sessionStatus: desconocida | lista | limite | caida.
    */
   membersJson: text("members_json"),
+  /** Memoria permanente del proyecto, editable/borrable por el dueño. */
+  projectMemory: text("project_memory"),
+  /** Tema de la interfaz: "oscuro" | "claro". */
+  theme: text("theme").notNull().default("oscuro"),
+  /** Tope de misiones programadas lanzadas por día. */
+  scheduleDailyLimit: integer("schedule_daily_limit").notNull().default(3),
   onboardedAt: integer("onboarded_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/** Misiones programadas: una vez o diaria, pausables y borrables. */
+export const scheduledMissions = sqliteTable("scheduled_missions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderText: text("order_text").notNull(),
+  mode: text("mode", { enum: ["equipe", "rapido"] }).notNull(),
+  debate: integer("debate").notNull().default(0),
+  frequency: text("frequency", { enum: ["una_vez", "diaria"] }).notNull(),
+  nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }).notNull(),
+  lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }),
+  lastMissionId: integer("last_mission_id"),
+  lastNote: text("last_note"),
+  enabled: integer("enabled").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });

@@ -68,6 +68,19 @@ Reglas:
 - Contador de uso del panel (misiones y participaciones por IA),
   aclarando que es un contador propio del panel y no el oficial de
   cada servicio ni mi cuota real restante.
+- Memoria del proyecto: contexto permanente editable y borrable que
+  se incluye solo en cada misión. Roles decididos por vos, el
+  comandante, en cada misión según la orden y la fortaleza de cada
+  IA; yo no configuro roles.
+- Misiones programadas una vez o diarias, pausables y borrables, con
+  tope diario configurable; corren en la primera revisión del panel
+  tras su hora si no hay misión activa.
+- Verificación de fuentes antes de la síntesis: confirmado, dudoso
+  y no comprobado, sin inventar fuentes ni enlaces.
+- Exportar el resultado en Markdown y en PDF, tema claro y oscuro
+  que recuerda mi elección, e interfaz organizada en secciones
+  claras para el teléfono: orden, resultado, equipo, programadas,
+  memoria e historial, con botones grandes.
 - Sin plantillas: no agregués plantillas de órdenes ni mensajes
   prehechos. Cada orden la escribo yo con mis palabras.
 - Cuidá las cuotas gratuitas: preguntas cortas, resúmenes, sin
